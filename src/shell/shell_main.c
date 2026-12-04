@@ -615,12 +615,24 @@ extern char s_StillLoad_Rsc[];
 extern char s_StillLoad_L[];
 extern char s_StillLoad_R[];
 
+#ifdef PORT
+/* Puerto nativo: Rsc_Find antes de leer idx (el orden de los argumentos no está definido; ver Menu_ParseRsc). */
+#define LOAD_STILL(name, a, b) \
+    f = Rsc_Load(name, 0, 1); \
+    { \
+        void *data_ = Rsc_Find(f, a, &idx); \
+        g_Still.texLeft = TexList_Load(data_, f->entries[idx].size, 8); \
+        data_ = Rsc_Find(f, b, &idx); \
+        g_Still.texRight = TexList_Load(data_, f->entries[idx].size, 8); \
+    }
+#else
 #define LOAD_STILL(name, a, b) \
     f = Rsc_Load(name, 0, 1); \
     g_Still.texLeft = TexList_Load(Rsc_Find(f, a, &idx), \
         f->entries[idx].size, 8); \
     g_Still.texRight = TexList_Load(Rsc_Find(f, b, &idx), \
         f->entries[idx].size, 8)
+#endif
 
 /* Imagen fija de carga en pasos: 0 la carga (aviso legal, misión nueva, fase siguiente o carga de partida) y entra con
  * fundido, 1 sale con fundido y la libera, 3 y 4 alargan la barra de carga. */

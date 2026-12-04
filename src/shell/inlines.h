@@ -195,7 +195,15 @@ static inline MenuImage *FindOptionByTag(MenuItem *m, s32 tag) {
 static inline void Menu_ParseRsc(char *name) {
     s32 idx;
 
+#ifdef PORT
+    /* Puerto nativo: el orden en que se evalúan los argumentos no está definido. gcc de MIPS hace antes Rsc_Find; clang
+       en x86, al revés, y leería el idx de la llamada anterior (y con él el tamaño de otro guion). */
+    s32 data = (s32) Rsc_Find(g_pGlobalRsc, name, &idx);
+
+    Menu_Parse(data, g_pGlobalRsc->entries[idx].size);
+#else
     Menu_Parse((s32) Rsc_Find(g_pGlobalRsc, name, &idx), g_pGlobalRsc->entries[idx].size);
+#endif
 }
 
 /* Pone la función de sonido en las pistas de los actores de la pantalla. */

@@ -29,7 +29,21 @@ cargo build
 .\target\i686-pc-windows-msvc\debug\moh.exe
 ```
 
-`moh.exe` escribe su registro en `moh.log`, junto al ejecutable. Escape cierra la ventana.
+`moh.exe` escribe su registro en `moh.log`, junto al ejecutable. Lee el disco de la imagen `disc/*.bin` (MODE2/2352,
+la del README de la raíz); si está en otro sitio, pon la ruta del `.bin` en `MOH_DISC`.
+
+Teclas: flechas (cruceta), Intro (Start), Retroceso (Select), Z (✕), X (○), A (□), S (△), Q/W (L1/R1), 1/2 (L2/R2).
+F1 alterna entre la pantalla y la VRAM entera, F12 guarda una captura (`shot_<fotograma>.bmp`) y Escape cierra.
+
+Para depurar:
+
+- `MOH_SCREENSHOT=200,400` guarda la pantalla en esos fotogramas, `MOH_EXIT=401` cierra en ese fotograma y
+  `MOH_INPUT=300:right,340:cross+start/10` pulsa botones (en el fotograma 300, durante 4 fotogramas o los que diga
+  `/n`). Juntos sirven para recorrer los menús sin manos.
+- Si se cae, `moh.log` dice dónde (con la pila, si se deja recorrer, y las direcciones de código que hay en ella: se
+  traducen con `llvm-symbolizer --obj=moh.exe <dirección>`).
+- `MOH_TRACE=1 cargo build` compila el C del juego con `-finstrument-functions-after-inlining`: el informe de caída
+  añade las últimas 64 funciones del juego en las que se entró.
 
 La primera vez, `cargo build` ejecuta `tools/prepare_data.py`: comprueba la huella de los cuatro ejecutables de
 `disc/extracted` y saca con splat (los mismos `config/*.yaml` que el build matching) sus datos y el `.rodata` de cada
@@ -57,12 +71,29 @@ port/tools/verify_matching.sh [ruta del clon]   # copia include/ y src/ de este 
   (`LoadOverlayFile`) es devolverlos a como venían en el disco (`src/overlay.rs`).
 - Todo el ejecutable queda por debajo de 16 MB (`/FIXED /BASE:0x400000`) porque la tabla de ordenación de la GPU
   guarda punteros de 24 bits. Por lo mismo, y porque el juego guarda punteros en `u32`, de momento solo 32 bits.
-- `src/psx/`: el SDK en Rust. Hecho: el GTE en software (`gte.rs`, con tests) y `VSync`. El resto, stubs.
+- `src/psx/`: el SDK en Rust, con los nombres y firmas de PSY-Q.
+  - `cd.rs` (libds): sectores de la imagen del disco. La lectura se hace dentro de `DsRead` y el callback se llama antes
+    de volver, porque el juego lo espera dando vueltas sobre una variable.
+  - `gpu.rs` (libgpu): la GPU en software. Interpreta las mismas órdenes GP0 que la consola (polígonos planos, Gouraud y
+    con textura de 4/8/15 bits, semitransparencia, líneas, sprites, rellenos y copias) sobre una VRAM de 1024×512, y
+    recorre la tabla de ordenación en `DrawOTag`. También los TIM (`OpenTIM`, `ReadTIM`, `GsGetTimInfo`).
+  - `gte.rs` (el GTE en software, con tests) y `libgte.rs` (matrices, `RotTransPers`, trigonometría), que pasa por el
+    GTE donde el SDK lo hacía, para dejar sus registros igual.
+  - `pad.rs` (libpad): un mando digital en el puerto 1, desde el teclado.
+  - `sys.rs`: `VSync` (60 Hz, presenta el fotograma y lee el teclado), callbacks, contadores.
+  - Lo demás (sonido, vídeo, tarjeta de memoria, streaming del CD), stubs.
+- `src/video.rs`: la ventana (minifb); enseña la zona de la VRAM que la GPU manda a la pantalla.
+- `src/crash.rs`: el informe de caídas (arriba).
 - `c/libc.c`: la libc del juego (`printf`, `rand` igual que en la consola…), que build.rs renombra (`psx_printf`…)
   para que no choque con la de Windows.
 
 ## Estado
 
-Fase 1 (esqueleto): compila, enlaza y arranca. `main` carga SHELL y entra en `shell_entry`, que se para en la primera
-lectura del CD (`DsRead` es un stub). Siguiente: CD (sectores leídos de la imagen `.bin`), GPU por software, mando,
-hasta ver el menú.
+Fase 2 (menús): la shell arranca entera desde el disco, enseña el aviso legal y el menú principal con sus escenas 3D,
+y se navega con el teclado (sesión informativa de la misión 1, multijugador…). Falta, y por eso se salta o no hace
+nada: el vídeo (los `.STR` de la intro: `St*`, `DecDCT*` y `DsRead2` son stubs), el sonido (`Spu*`, `Ss*`) y la
+tarjeta de memoria (`MemCard*`). Al empezar una misión, `main` pasa a LEVEL, que es la fase 3.
+
+Un fallo del C que solo sale en x86, corregido con `#ifdef PORT` en dos sitios: el orden de evaluación de los argumentos
+(`Menu_ParseRsc` y `LOAD_STILL` leían un índice antes de que `Rsc_Find` lo escribiera: gcc de MIPS evalúa de izquierda
+a derecha y clang en x86 al revés). Si algo se comporta distinto que en la consola sin motivo, mirar primero ahí.

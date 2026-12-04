@@ -54,3 +54,44 @@ pub unsafe extern "C" fn VSyncCallback(f: Option<extern "C" fn()>) -> i32 {
     VSYNC_CB = f;
     0
 }
+
+// Interrupciones, secciones críticas y contadores: en el PC no hay interrupciones; lo que hacían (el retrazado, el
+// CD, la GPU) se llama en su sitio (VSync, DsRead, DrawOTag).
+
+#[no_mangle]
+pub extern "C" fn ResetCallback() -> i32 {
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn StopCallback() -> i32 {
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn InterruptCallback(_irq: i32, _f: usize) -> usize {
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn EnterCriticalSection() -> i32 {
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn ExitCriticalSection() {}
+
+#[no_mangle]
+pub extern "C" fn DisableEvent(_ev: u32) -> i32 {
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn StartRCnt(_spec: u32) -> i32 {
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn StopRCnt(_spec: u32) -> i32 {
+    1
+}

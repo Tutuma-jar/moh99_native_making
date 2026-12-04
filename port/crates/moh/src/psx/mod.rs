@@ -2,8 +2,12 @@
 //!
 //! Lo que aún no está escrito lo genera build.rs como stub (`stubs`): devuelve 0 y lo dice la primera vez.
 
+pub mod cd;
+pub mod gpu;
 pub mod gte;
+pub mod libgte;
 pub mod log;
+pub mod pad;
 pub mod sys;
 
 #[allow(dead_code, static_mut_refs)]

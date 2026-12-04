@@ -1,7 +1,15 @@
-//! La ventana. De momento enseña la VRAM entera (1024×512, 15 bits por píxel), que es lo más útil mientras la GPU
-//! se va escribiendo; cuando exista, se enseñará solo la zona de la pantalla (PutDispEnv).
+//! La ventana: enseña la zona de la VRAM que la GPU manda a la pantalla (PutDispEnv) y lee el teclado.
+//!
+//! Teclas: flechas (cruceta), Intro (Start), Retroceso (Select), Z (✕), X (○), A (□), S (△), Q/W (L1/R1), 1/2
+//! (L2/R2). F1 alterna entre la pantalla y la VRAM entera (para depurar). F12 guarda una captura. Escape cierra.
+//!
+//! Para depurar sin mirar: `MOH_SCREENSHOT=n[,m…]` guarda la pantalla en los fotogramas n, m… (`shot_<n>.bmp`, junto
+//! al ejecutable), `MOH_EXIT=n` cierra en el fotograma n y `MOH_INPUT=300:down,330:cross+start/10` pulsa botones en
+//! esos fotogramas (4 fotogramas, o los que diga `/n`). Botones: up down left right start select cross circle square
+//! triangle l1 r1 l2 r2.
 
-use minifb::{Key, Window, WindowOptions};
+use crate::psx::pad::btn;
+use minifb::{Key, KeyRepeat, ScaleMode, Window, WindowOptions};
 use std::cell::RefCell;
 
 pub const VRAM_W: usize = 1024;
@@ -10,39 +18,212 @@ pub const VRAM_H: usize = 512;
 /// La VRAM de la GPU: 1 MB, píxeles de 16 bits (5-5-5 y el bit de máscara).
 pub static mut VRAM: [u16; VRAM_W * VRAM_H] = [0; VRAM_W * VRAM_H];
 
+struct State {
+    window: Window,
+    buf: Vec<u32>,
+    show_vram: bool,
+    frame: u64,
+    shots: Vec<u64>,
+    exit_at: Option<u64>,
+    /// (fotograma, duración, botones) de MOH_INPUT.
+    script: Vec<(u64, u64, u16)>,
+}
+
+fn button(name: &str) -> Option<u16> {
+    Some(match name {
+        "up" => btn::UP,
+        "down" => btn::DOWN,
+        "left" => btn::LEFT,
+        "right" => btn::RIGHT,
+        "start" => btn::START,
+        "select" => btn::SELECT,
+        "cross" => btn::CROSS,
+        "circle" => btn::CIRCLE,
+        "square" => btn::SQUARE,
+        "triangle" => btn::TRIANGLE,
+        "l1" => btn::L1,
+        "r1" => btn::R1,
+        "l2" => btn::L2,
+        "r2" => btn::R2,
+        _ => return None,
+    })
+}
+
+fn input_script() -> Vec<(u64, u64, u16)> {
+    let Ok(v) = std::env::var("MOH_INPUT") else { return Vec::new() };
+    let mut out = Vec::new();
+    for item in v.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let parsed = (|| {
+            let (frame, rest) = item.split_once(':')?;
+            let (names, dur) = match rest.split_once('/') {
+                Some((n, d)) => (n, d.parse().ok()?),
+                None => (rest, 4),
+            };
+            let mut bits = 0;
+            for n in names.split('+') {
+                bits |= button(&n.to_ascii_lowercase())?;
+            }
+            Some((frame.parse().ok()?, dur, bits))
+        })();
+        match parsed {
+            Some(e) => out.push(e),
+            None => crate::log!("MOH_INPUT: no entiendo «{item}»"),
+        }
+    }
+    out
+}
+
+/// Guarda `buf` (w×h, 0RGB) como BMP de 24 bits.
+fn save_bmp(path: &std::path::Path, buf: &[u32], w: usize, h: usize) -> std::io::Result<()> {
+    let row = (w * 3 + 3) & !3;
+    let size = 54 + row * h;
+    let mut out = Vec::with_capacity(size);
+    out.extend_from_slice(b"BM");
+    out.extend_from_slice(&(size as u32).to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&54u32.to_le_bytes());
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&(w as i32).to_le_bytes());
+    out.extend_from_slice(&(-(h as i32)).to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&24u16.to_le_bytes());
+    out.extend_from_slice(&[0u8; 24]);
+    for y in 0..h {
+        for x in 0..w {
+            let p = buf[y * w + x];
+            out.extend_from_slice(&[p as u8, (p >> 8) as u8, (p >> 16) as u8]);
+        }
+        out.resize(out.len() + row - w * 3, 0);
+    }
+    std::fs::write(path, out)
+}
+
+fn env_frames(name: &str) -> Vec<u64> {
+    std::env::var(name).map(|v| v.split(',').filter_map(|s| s.trim().parse().ok()).collect()).unwrap_or_default()
+}
+
 thread_local! {
-    static WINDOW: RefCell<Option<(Window, Vec<u32>)>> = const { RefCell::new(None) };
+    static WINDOW: RefCell<Option<State>> = const { RefCell::new(None) };
 }
 
 pub fn init() {
     let mut w = Window::new(
-        "Medal of Honor (puerto nativo) - VRAM",
-        VRAM_W,
-        VRAM_H,
-        WindowOptions { resize: true, ..WindowOptions::default() },
+        "Medal of Honor (puerto nativo)",
+        640,
+        480,
+        WindowOptions { resize: true, scale_mode: ScaleMode::AspectRatioStretch, ..WindowOptions::default() },
     )
     .expect("no puedo abrir la ventana");
     w.set_target_fps(0);
-    WINDOW.with(|cell| *cell.borrow_mut() = Some((w, vec![0; VRAM_W * VRAM_H])));
+    let state = State {
+        window: w,
+        buf: Vec::new(),
+        show_vram: false,
+        frame: 0,
+        shots: env_frames("MOH_SCREENSHOT"),
+        exit_at: env_frames("MOH_EXIT").first().copied(),
+        script: input_script(),
+    };
+    WINDOW.with(|cell| *cell.borrow_mut() = Some(state));
 }
 
-/// Pinta la VRAM en la ventana y atiende sus eventos. Si se cierra, se acaba el programa.
+fn c5to8(c: u16) -> u32 {
+    ((c << 3) | (c >> 2)) as u32
+}
+
+fn rgb(p: u16) -> u32 {
+    (c5to8(p & 0x1F) << 16) | (c5to8((p >> 5) & 0x1F) << 8) | c5to8((p >> 10) & 0x1F)
+}
+
+/// Pinta la pantalla en la ventana, atiende sus eventos y pasa el teclado al mando. Si se cierra, se acaba.
 pub fn present() {
     WINDOW.with(|cell| {
         let mut cell = cell.borrow_mut();
-        let Some((w, buf)) = cell.as_mut() else { return };
+        let Some(st) = cell.as_mut() else { return };
+        let w = &mut st.window;
         if !w.is_open() || w.is_key_down(Key::Escape) {
             crate::log!("ventana cerrada");
             std::process::exit(0);
         }
-        let vram = unsafe { &*std::ptr::addr_of!(VRAM) };
-        for (d, &p) in buf.iter_mut().zip(vram.iter()) {
-            let c5to8 = |c: u16| ((c << 3) | (c >> 2)) as u32;
-            let r = c5to8(p & 0x1F);
-            let g = c5to8((p >> 5) & 0x1F);
-            let b = c5to8((p >> 10) & 0x1F);
-            *d = (r << 16) | (g << 8) | b;
+        if w.is_key_pressed(Key::F1, KeyRepeat::No) {
+            st.show_vram = !st.show_vram;
         }
-        let _ = w.update_with_buffer(buf, VRAM_W, VRAM_H);
+        let vram = unsafe { &*std::ptr::addr_of!(VRAM) };
+        let d = crate::psx::gpu::display();
+        let (bw, bh);
+        if st.show_vram {
+            bw = VRAM_W;
+            bh = VRAM_H;
+            st.buf.resize(bw * bh, 0);
+            for (o, &p) in st.buf.iter_mut().zip(vram.iter()) {
+                *o = rgb(p);
+            }
+        } else {
+            bw = d.w.clamp(1, VRAM_W as i32) as usize;
+            bh = d.h.clamp(1, VRAM_H as i32) as usize;
+            st.buf.resize(bw * bh, 0);
+            for y in 0..bh {
+                let row = ((d.y as usize + y) & (VRAM_H - 1)) * VRAM_W;
+                for x in 0..bw {
+                    st.buf[y * bw + x] = if !d.enabled {
+                        0
+                    } else if d.rgb24 {
+                        // 24 bits: 3 bytes por píxel sobre las palabras de 16 de la fila
+                        let b = d.x as usize * 2 + x * 3;
+                        let byte = |k: usize| {
+                            let h = vram[row + ((k / 2) & (VRAM_W - 1))];
+                            if k & 1 == 0 { h & 0xFF } else { h >> 8 }
+                        };
+                        ((byte(b) as u32) << 16) | ((byte(b + 1) as u32) << 8) | byte(b + 2) as u32
+                    } else {
+                        rgb(vram[row + ((d.x as usize + x) & (VRAM_W - 1))])
+                    };
+                }
+            }
+        }
+        let _ = w.update_with_buffer(&st.buf, bw, bh);
+        st.frame += 1;
+        if st.shots.contains(&st.frame) || w.is_key_pressed(Key::F12, KeyRepeat::No) {
+            if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+                let path = dir.join(format!("shot_{}.bmp", st.frame));
+                match save_bmp(&path, &st.buf, bw, bh) {
+                    Ok(()) => crate::log!("captura: {}", path.display()),
+                    Err(e) => crate::log!("captura: no puedo escribir {}: {e}", path.display()),
+                }
+            }
+        }
+        if st.exit_at == Some(st.frame) {
+            crate::log!("MOH_EXIT: fotograma {}", st.frame);
+            std::process::exit(0);
+        }
+
+        let keys = [
+            (Key::Up, btn::UP),
+            (Key::Down, btn::DOWN),
+            (Key::Left, btn::LEFT),
+            (Key::Right, btn::RIGHT),
+            (Key::Enter, btn::START),
+            (Key::Backspace, btn::SELECT),
+            (Key::Z, btn::CROSS),
+            (Key::X, btn::CIRCLE),
+            (Key::A, btn::SQUARE),
+            (Key::S, btn::TRIANGLE),
+            (Key::Q, btn::L1),
+            (Key::W, btn::R1),
+            (Key::Key1, btn::L2),
+            (Key::Key2, btn::R2),
+        ];
+        let mut b = 0;
+        for (k, bit) in keys {
+            if w.is_key_down(k) {
+                b |= bit;
+            }
+        }
+        for &(f, d, bits) in &st.script {
+            if st.frame >= f && st.frame < f + d {
+                b |= bits;
+            }
+        }
+        crate::psx::pad::update(b);
     });
 }

@@ -60,6 +60,8 @@ fn main() {
     }
     let gen = repo.join("port/gen/asm");
     prepare_data(&repo);
+    // Para que el ejecutable encuentre la imagen del disco (disc/*.bin) sin que haya que decírselo (psx/cd.rs).
+    println!("cargo:rustc-env=MOH_REPO_DIR={}", repo.display());
 
     for p in ["src", "include", "config", "port/gen/asm/inputs.sha1", "port/replaced.txt", "port/tools/prepare_data.py"] {
         println!("cargo:rerun-if-changed={}", repo.join(p).display());
@@ -67,6 +69,7 @@ fn main() {
     println!("cargo:rerun-if-changed=c");
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-env-changed=MOH_LLVM_BIN");
+    println!("cargo:rerun-if-env-changed=MOH_TRACE");
 
     let units: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(repo.join("config/units.json")).unwrap()).unwrap();
@@ -341,6 +344,10 @@ fn compile_c(clang: &Path, repo: &Path, src: &Path, obj: &Path, force: Option<&P
         .arg(repo.join("include"));
     if let Some(f) = force {
         c.arg("-include").arg(f);
+    }
+    // MOH_TRACE=1: cada función del juego avisa al entrar (crash.rs guarda las últimas para el informe de caída).
+    if std::env::var("MOH_TRACE").is_ok_and(|v| v == "1") {
+        c.arg("-finstrument-functions-after-inlining");
     }
     c.arg(src).arg("-o").arg(obj);
     let o = c.output().expect("clang");
