@@ -539,7 +539,16 @@ s32 InitRenderObject(RenderObj *inst, ObjDef *def, s32 flags, Obj *obj) {
         obj->height = def->height;
         copyVec3(&obj->scale, &def->scale);
         obj->numParts = def->numParts;
+#ifdef PORT
+        /* Sin CREATE_PARTS el objeto no tiene piezas (parts es NULL) y el original escribía en la memoria baja de la
+           PS1 (la cámara). */
+        if (obj->parts == NULL) {
+            obj->numParts = 0;
+        }
+        for (i = 0; i < obj->numParts; i++) {
+#else
         for (i = 0; i < def->numParts; i++) {
+#endif
             obj->parts[i].zoneMask = def->parts[i].zoneMask;
             obj->parts[i].kind = def->parts[i].baseKind;
             obj->parts[i].baseKind = def->parts[i].baseKind;
@@ -781,7 +790,11 @@ Obj *Obj_Create(s32 createFlags, s32 ctlSize, s32 model, s32 renderFlags, s32 nu
     size += numTriggers * (2 * sizeof(AnimTrigger));
     /* Sin modelo (-1) y sin objDef, def es NULL y esto lee la dirección 0xFC (memoria baja de la PS1; la cámara, los efectos,
        Ladder_Create…): un puerto tiene que mirarlo. */
+#ifdef PORT
+    type = (def != NULL) ? def->type : 0; /* en la PS1, lo que hubiera en 0xFC: nunca un soldado ni un perro */
+#else
     type = def->type;
+#endif
     if ((type == TYPE_SOLDIER) || (type == TYPE_DOG)) {
 #ifndef LEVEL2P
         obj = EnemyObjPool_Alloc(size);

@@ -8,6 +8,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 static TICKS: AtomicU32 = AtomicU32::new(0);
+
+/// Retrazados que han pasado (el vigilante de crash.rs mira que avance).
+pub fn vsync_count() -> u32 {
+    TICKS.load(Ordering::Relaxed)
+}
 static mut VSYNC_CB: Option<extern "C" fn()> = None;
 static mut NEXT: Option<Instant> = None;
 
@@ -23,17 +28,33 @@ fn tick() {
         NEXT = Some((next + FRAME).max(Instant::now() - FRAME));
         TICKS.fetch_add(1, Ordering::Relaxed);
         crate::video::present();
+        crate::psx::spu::pump();
         if let Some(cb) = VSYNC_CB {
             cb();
         }
     }
 }
 
-/// VSync(0): espera un retrazado. VSync(n > 1): espera n. VSync(-1): cuenta de retrazados. VSync(1): no espera.
+/// Sin esperar: si ya toca el retrazado, lo da (es lo que hacía la interrupción mientras el juego miraba el contador);
+/// si no, cede la CPU un momento.
+fn poll() {
+    let due = unsafe { (*std::ptr::addr_of!(NEXT)).is_none_or(|n| Instant::now() >= n) };
+    if due {
+        tick();
+    } else {
+        std::thread::sleep(Duration::from_micros(500));
+    }
+}
+
+/// VSync(0): espera un retrazado. VSync(n > 1): espera n. VSync(-1): cuenta de retrazados (LEVEL la mira en un bucle
+/// hasta que cambia: aquí el retrazado llega dentro de la propia llamada). VSync(1): no espera.
 #[no_mangle]
 pub extern "C" fn VSync(mode: i32) -> i32 {
     match mode {
-        m if m < 0 => TICKS.load(Ordering::Relaxed) as i32,
+        m if m < 0 => {
+            poll();
+            TICKS.load(Ordering::Relaxed) as i32
+        }
         0 => {
             tick();
             0
@@ -94,4 +115,12 @@ pub extern "C" fn StartRCnt(_spec: u32) -> i32 {
 #[no_mangle]
 pub extern "C" fn StopRCnt(_spec: u32) -> i32 {
     1
+}
+
+/// SetSp(sp): el juego mueve la pila al scratchpad para las rutinas que más la usan (Obj_FloorHeight, colisiones) y la
+/// devuelve después con el valor que esta le dio. En el PC la pila sigue donde está: no hace nada y devuelve 0, que
+/// la segunda llamada también ignora.
+#[no_mangle]
+pub extern "C" fn SetSp(_sp: u32) -> u32 {
+    0
 }

@@ -344,6 +344,18 @@ pub extern "C" fn SetGeomScreen(h: i32) {
     port_gte_ctc2(26, h as u32);
 }
 
+/// SetFogNear(a, h): niebla de profundidad (la de DPCT/DPCS sin IR0 propio) que empieza hacia `a` con la distancia de
+/// proyección `h`: DQA = −320·a / h y DQB = 0x1400000, como la de PSY-Q.
+#[no_mangle]
+pub extern "C" fn SetFogNear(a: i32, h: i32) {
+    if h == 0 {
+        return; // en la consola, `break 7`
+    }
+    let dqa = (a.wrapping_mul(320)).wrapping_neg().wrapping_div(h);
+    port_gte_ctc2(27, dqa as u32);
+    port_gte_ctc2(28, 0x140_0000);
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn SetRotMatrix(m: *const Matrix) {
     load_matrix(0, &(*m).m);

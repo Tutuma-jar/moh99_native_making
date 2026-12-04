@@ -242,7 +242,11 @@ void Frame_DrawView2(void) {
     MATCH_REG(u32, p_, "$5") = (u32)&g_DrawPending;
     MATCH_REG(u32, d_, "$3") = (u32)&g_View2Drawn;
     MATCH_REG(u32, b_, "$4") = (u32)(&g_DrawCtx);
+#ifdef PORT
+    u32 k = 0; /* en el PC no hay KSEG0 */
+#else
     u32 k = 0x80000000;
+#endif
     s32 *pend;
     s32 *done;
     DrawCtx *ctx;

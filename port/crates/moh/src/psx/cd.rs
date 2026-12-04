@@ -15,7 +15,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-const RAW: u64 = 2352;
+pub const RAW: u64 = 2352;
 /// Modo del CD (`CdlModeSize1`): sectores de 2340 bytes (todo menos los 12 de sincronía) en vez de 2048.
 const MODE_SIZE1: u8 = 0x20;
 
@@ -121,6 +121,16 @@ unsafe fn read_sectors(lba: u32, n: u32, buf: *mut u8, mode: u8) -> bool {
     true
 }
 
+/// Un sector entero (2352 bytes) de la imagen, para la lectura continua de los vídeos (stream.rs).
+pub fn read_raw(lba: u32, out: &mut [u8; RAW as usize]) -> bool {
+    if !open() {
+        return false;
+    }
+    let mut g = DISC.lock().unwrap();
+    let Some(d) = g.as_mut() else { return false };
+    lba < d.sectors && d.file.seek(SeekFrom::Start(lba as u64 * RAW)).is_ok() && d.file.read_exact(out).is_ok()
+}
+
 fn bcd(v: u8) -> u8 {
     (v >> 4) * 10 + (v & 15)
 }
@@ -172,10 +182,14 @@ unsafe fn put_status(result: *mut u8) {
     }
 }
 
-/// `DsControl(com, param, result)` y `DsControlB`: órdenes al controlador (modo, posición, pausa…). Nada que hacer:
-/// las lecturas ya llevan su posición y su modo.
+/// `DsControl(com, param, result)` y `DsControlB`: órdenes al controlador (modo, posición, pausa…). Las lecturas ya
+/// llevan su posición y su modo; solo importan la pausa y la parada (CdlPause, CdlStop), que cortan la lectura
+/// continua de un vídeo.
 #[no_mangle]
-pub unsafe extern "C" fn DsControl(_com: u8, _param: *const u8, result: *mut u8) -> i32 {
+pub unsafe extern "C" fn DsControl(com: u8, _param: *const u8, result: *mut u8) -> i32 {
+    if com == 8 || com == 9 {
+        crate::psx::stream::stop();
+    }
     put_status(result);
     CMD_ID += 1;
     CMD_ID
@@ -216,13 +230,6 @@ pub unsafe extern "C" fn DsRead(pos: *const u8, sectors: i32, buf: *mut u8, mode
     id
 }
 
-/// `DsRead2(pos, modo)`: lectura continua para el streaming (StSetStream); aún no.
-#[no_mangle]
-pub unsafe extern "C" fn DsRead2(_pos: *const u8, _mode: i32) -> i32 {
-    crate::psx::stub_called("DsRead2");
-    0
-}
-
 /// `DsReadSync(result)`: 0 si la lectura acabó, > 0 si sigue (aquí siempre acabó).
 #[no_mangle]
 pub unsafe extern "C" fn DsReadSync(result: *mut u8) -> i32 {
@@ -257,8 +264,10 @@ pub unsafe extern "C" fn CdReadCallback(f: usize) -> usize {
     0
 }
 
-/// `DsMix(vol)`: volumen del audio del CD hacia el SPU. Hasta que haya sonido, nada.
+/// `DsMix(vol)`: cuánto de cada canal del audio del CD va a cada lado (izquierdo al izquierdo, izquierdo al derecho,
+/// derecho al derecho, derecho al izquierdo; 0x80 es tal cual).
 #[no_mangle]
-pub extern "C" fn DsMix(_vol: *const u8) -> i32 {
+pub unsafe extern "C" fn DsMix(vol: *const u8) -> i32 {
+    crate::psx::spu::set_cd_mix([*vol, *vol.add(1), *vol.add(2), *vol.add(3)]);
     1
 }

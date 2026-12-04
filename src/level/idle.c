@@ -116,7 +116,11 @@ s32 Frame_Sync(void) {
 void Frame_VSyncCallback(void) {
     MATCH_REG(u32, a_, "$4") = (u32)&g_WaitingVSync;
     u32 base_ = (u32)(&g_DrawCtx);
+#ifdef PORT
+    u32 k = 0; /* en el PC no hay KSEG0 */
+#else
     u32 k = 0x80000000;
+#endif
     s32 *a;
     s32 *cnt;
     s32 *b;

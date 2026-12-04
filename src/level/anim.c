@@ -72,6 +72,13 @@ s32 Obj_SetAnim(Obj *obj, s32 anim, s32 force, s32 slot) {
     if ((s16) anim < 0) {
         return r;
     }
+#ifdef PORT
+    /* Hay modelos sin animaciones con firstAnim 0 (un recogible de la misión 1): en la PS1, `anims` apunta a la
+       memoria baja y lo que se lee de ahí no llega a usarse. */
+    if (obj->render->def->anims == NULL) {
+        return r;
+    }
+#endif
     chan = &obj->chan[slot];
     /* Una clase que el canal deja mezclar: arranca guardando la pose (o los vértices) actual para fundirse con ella
        en 4 fotogramas. */

@@ -334,7 +334,10 @@ fn force_header(g: &Group) -> String {
 
 fn compile_c(clang: &Path, repo: &Path, src: &Path, obj: &Path, force: Option<&Path>) {
     let mut c = Command::new(clang);
-    c.args(["--target=i686-pc-windows-msvc", "-c", "-O2", "-g", "-gcodeview", "-std=gnu89", "-fms-extensions"])
+    // Objetivo GNU, no MSVC: es el mismo COFF y el mismo cdecl, pero con -mno-ms-bitfields los campos de bits se
+    // reparten como en el gcc de MIPS (con MSVC, un `u8 x : 1` seguido de un `u32 y : 1` abre otra palabra y descoloca
+    // las estructuras de los datos del disco, como EntityDef). clang no acepta ese reparto con el ABI de MSVC.
+    c.args(["--target=i686-pc-windows-gnu", "-mno-ms-bitfields", "-c", "-O2", "-g", "-gcodeview", "-std=gnu89", "-fms-extensions"])
         // El juego cuenta con el desbordamiento de enteros de MIPS y con accesos que el C estricto no permite.
         .args(["-fwrapv", "-fno-strict-aliasing", "-fno-delete-null-pointer-checks", "-fno-builtin"])
         .args(["-DPORT", "-DPORTABLE", "-w"])
@@ -359,7 +362,7 @@ fn compile_c(clang: &Path, repo: &Path, src: &Path, obj: &Path, force: Option<&P
 /// Los `.rodata` que incluye una unidad (`asm/<exe>/nonmatchings/<unidad>/<símbolo>`), tras el preprocesador.
 fn list_rodata(clang: &Path, repo: &Path, src: &Path, force: &Path) -> Vec<String> {
     let o = Command::new(clang)
-        .args(["--target=i686-pc-windows-msvc", "-E", "-P", "-std=gnu89", "-fms-extensions", "-w"])
+        .args(["--target=i686-pc-windows-gnu", "-mno-ms-bitfields", "-E", "-P", "-std=gnu89", "-fms-extensions", "-w"])
         .args(["-DPORT", "-DPORTABLE", "-DPORT_LIST_RODATA"])
         .arg("-I")
         .arg(repo.join("include"))
@@ -410,12 +413,16 @@ fn run_parallel<T: Sync>(items: &[T], f: impl Fn(&T) + Sync) {
 fn nm_symbols(nm: &Path, objs: &[PathBuf], _defined: bool) -> BTreeSet<String> {
     let mut set = BTreeSet::new();
     for chunk in objs.chunks(64) {
-        let o = Command::new(nm).args(["--defined-only", "--extern-only", "--format=just-symbols"]).args(chunk).output().unwrap();
+        let o = Command::new(nm).args(["--defined-only", "--extern-only"]).args(chunk).output().unwrap();
         for l in String::from_utf8_lossy(&o.stdout).lines() {
-            let l = l.trim();
-            if !l.is_empty() && !l.ends_with(':') {
-                set.insert(l.to_string());
+            // `dirección tipo nombre`. Las referencias débiles (`.weak` de los datos del SLUS, tipo W/w/V/v) no definen
+            // nada: si nadie más pone el símbolo, el enlazador lo deja en 0 y hace falta su stub.
+            let mut it = l.split_whitespace().rev();
+            let (Some(name), Some(kind)) = (it.next(), it.next()) else { continue };
+            if matches!(kind, "W" | "w" | "V" | "v") || name.ends_with(':') {
+                continue;
             }
+            set.insert(name.to_string());
         }
     }
     set

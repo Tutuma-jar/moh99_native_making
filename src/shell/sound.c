@@ -337,7 +337,12 @@ s32 Snd_SetCdVolume(s32 vol) {
  * 0xA20 + 512 por programa, así que la copia se sale del bloque en cuanto el VAB tiene algún programa. */
 s16 Vab_Load(VabHdr *vab, s16 slot) {
     if (vab != 0) {
+#ifdef PORT
+        /* En el PC el desbordamiento pisaría el montón: se reserva lo que Vab_Open copia. */
+        g_VabSlots.hdr[slot] = malloc((vab->ps << 9) + 0xA20);
+#else
         g_VabSlots.hdr[slot] = malloc(0xA20);
+#endif
         return Vab_Open(vab, slot);
     }
     return -2;

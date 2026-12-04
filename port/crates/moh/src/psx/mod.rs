@@ -7,7 +7,10 @@ pub mod gpu;
 pub mod gte;
 pub mod libgte;
 pub mod log;
+pub mod mdec;
 pub mod pad;
+pub mod spu;
+pub mod stream;
 pub mod sys;
 
 #[allow(dead_code, static_mut_refs)]

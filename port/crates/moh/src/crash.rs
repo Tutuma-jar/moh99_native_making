@@ -52,11 +52,16 @@ unsafe extern "system" fn handler(p: *const ExceptionPointers) -> i32 {
     if r.code != 0xC000_00FD {
         crate::log!("{}", std::backtrace::Backtrace::force_capture());
     }
-    // Si la pila no se deja recorrer (un salto a 0, por ejemplo), al menos lo de arriba de la pila y la cadena de EBP:
-    // direcciones para `llvm-symbolizer --obj=moh.exe`.
+    dump_context((*p).context);
+    EXCEPTION_CONTINUE_SEARCH
+}
+
+/// Lo de arriba de la pila, la cadena de EBP y los registros de un CONTEXT de x86: direcciones para
+/// `llvm-symbolizer --obj=moh.exe`. Sirve aunque la pila no se deje recorrer (un salto a 0, por ejemplo).
+#[allow(unused_variables)]
+unsafe fn dump_context(ctx: *const u8) {
     #[cfg(target_arch = "x86")]
     {
-        let ctx = (*p).context;
         let esp = *(ctx.add(0xC4) as *const usize);
         let mut ebp = *(ctx.add(0xB4) as *const usize);
         let top: Vec<String> = (0..8).map(|i| format!("{:#x}", *((esp + i * 4) as *const usize))).collect();
@@ -79,7 +84,7 @@ unsafe extern "system" fn handler(p: *const ExceptionPointers) -> i32 {
             .map(|v| format!("{v:#x}"))
             .collect();
         crate::log!("código bajo esp (marcos recién dejados): {}", below.join(" "));
-        let regs: Vec<String> = [("edi", 0x9C), ("esi", 0xA0), ("ebx", 0xA4), ("edx", 0xA8), ("ecx", 0xAC), ("eax", 0xB0)]
+        let regs: Vec<String> = [("eip", 0xB8), ("edi", 0x9C), ("esi", 0xA0), ("ebx", 0xA4), ("edx", 0xA8), ("ecx", 0xAC), ("eax", 0xB0)]
             .iter()
             .map(|(n, o)| format!("{n} {:#x}", *(ctx.add(*o) as *const usize)))
             .collect();
@@ -91,7 +96,6 @@ unsafe extern "system" fn handler(p: *const ExceptionPointers) -> i32 {
             .collect();
         crate::log!("¿retornos? (pila): {}", cand.join(" "));
     }
-    EXCEPTION_CONTINUE_SEARCH
 }
 
 /// El código del ejecutable (la sección .text, por las cabeceras PE).
@@ -136,4 +140,57 @@ pub fn init() {
     unsafe {
         AddVectoredExceptionHandler(1, handler);
     }
+    start_watchdog();
+}
+
+// El vigilante: si el juego pasa 5 s sin llamar a VSync, se ha colgado (o espera algo que el puerto no le da). Para el
+// hilo del juego un momento y deja en el registro dónde está, como el informe de caídas.
+
+#[repr(C, align(16))]
+struct Context([u8; 0x2CC]);
+
+extern "system" {
+    fn GetCurrentThreadId() -> u32;
+    fn OpenThread(access: u32, inherit: i32, id: u32) -> usize;
+    fn SuspendThread(h: usize) -> u32;
+    fn ResumeThread(h: usize) -> u32;
+    fn GetThreadContext(h: usize, ctx: *mut Context) -> i32;
+}
+
+const THREAD_ALL_ACCESS: u32 = 0x001F_FFFF;
+const CONTEXT_FULL_X86: u32 = 0x0001_0007;
+const STALL: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn start_watchdog() {
+    let id = unsafe { GetCurrentThreadId() };
+    let h = unsafe { OpenThread(THREAD_ALL_ACCESS, 0, id) };
+    if h == 0 {
+        return;
+    }
+    std::thread::spawn(move || {
+        let mut last = crate::psx::sys::vsync_count();
+        let mut since = std::time::Instant::now();
+        let mut reported = false;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let now = crate::psx::sys::vsync_count();
+            if now != last {
+                last = now;
+                since = std::time::Instant::now();
+                reported = false;
+            } else if !reported && since.elapsed() >= STALL {
+                reported = true;
+                unsafe {
+                    SuspendThread(h);
+                    let mut ctx = Context([0; 0x2CC]);
+                    (&mut ctx.0[..4]).copy_from_slice(&CONTEXT_FULL_X86.to_le_bytes());
+                    if GetThreadContext(h, &mut ctx) != 0 {
+                        crate::log!("COLGADO: {} s sin VSync (fotograma de vídeo {now})", STALL.as_secs());
+                        dump_context(ctx.0.as_ptr());
+                    }
+                    ResumeThread(h);
+                }
+            }
+        }
+    });
 }

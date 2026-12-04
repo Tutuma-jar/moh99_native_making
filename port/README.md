@@ -42,6 +42,9 @@ Para depurar:
   `/n`). Juntos sirven para recorrer los menús sin manos.
 - Si se cae, `moh.log` dice dónde (con la pila, si se deja recorrer, y las direcciones de código que hay en ella: se
   traducen con `llvm-symbolizer --obj=moh.exe <dirección>`).
+- `MOH_NOSOUND=1` arranca sin abrir la tarjeta de sonido, y `MOH_PCM=ruta` escribe además la mezcla de la SPU en ese
+  fichero (PCM crudo, 44 100 Hz, estéreo, 16 bits), para comprobar el sonido sin oírlo.
+- Si el juego se queda colgado (5 s sin un retrazado), `moh.log` dice dónde estaba (`COLGADO`, con los registros).
 - `MOH_TRACE=1 cargo build` compila el C del juego con `-finstrument-functions-after-inlining`: el informe de caída
   añade las últimas 64 funciones del juego en las que se entró.
 
@@ -61,7 +64,9 @@ port/tools/verify_matching.sh [ruta del clon]   # copia include/ y src/ de este 
 
 ## Cómo está hecho
 
-- `crates/moh/build.rs` saca los datos (arriba) y compila el C del juego con clang para i686: de los overlays, todas las unidades `game` de
+- `crates/moh/build.rs` saca los datos (arriba) y compila el C del juego con clang para i686 (`i686-pc-windows-gnu`
+  con `-mno-ms-bitfields`: con el ABI de MSVC, los campos de bits de tipos mezclados de las estructuras del juego
+  quedan en otros desplazamientos; el objeto sigue siendo COFF y cdecl, y enlaza con el de Rust): de los overlays, todas las unidades `game` de
   `config/units.json` menos las bibliotecas de SHELL; del SLUS, solo `main_text2.c` (el resto es el SDK y el dibujo en
   asm, que pone Rust). Traduce a x86 los `.data.s` de splat y el `.rodata` que citan los `INCLUDE_RODATA`, pone a cada
   overlay un prefijo en sus símbolos (`level__…`; LEVEL y LEVEL2P comparten casi todos los nombres) y genera un stub
@@ -80,19 +85,40 @@ port/tools/verify_matching.sh [ruta del clon]   # copia include/ y src/ de este 
   - `gte.rs` (el GTE en software, con tests) y `libgte.rs` (matrices, `RotTransPers`, trigonometría), que pasa por el
     GTE donde el SDK lo hacía, para dejar sus registros igual.
   - `pad.rs` (libpad): un mando digital en el puerto 1, desde el teclado.
-  - `sys.rs`: `VSync` (60 Hz, presenta el fotograma y lee el teclado), callbacks, contadores.
-  - Lo demás (sonido, vídeo, tarjeta de memoria, streaming del CD), stubs.
+  - `spu.rs` (libspu y lo que se usa de libsnd): la SPU en software. 512 KB de RAM de sonido, 24 voces ADPCM con su
+    envolvente ADSR, y la IRQ por dirección con la que la música de los niveles rellena su búfer doble. Mezcla por el
+    reloj (44 100 muestras por segundo, en cada retrazado y mientras se espera un fotograma de vídeo), con el audio
+    del CD encima, y lo entrega a `src/audio.rs` (waveOut). Sin reverberación todavía.
+  - `stream.rs` (`DsRead2` y el anillo `St*` de libcd): la lectura continua de los vídeos, al ritmo del CD (75 o 150
+    sectores por segundo, por el reloj). Junta los sectores de vídeo en fotogramas para `StGetNext` y decodifica el
+    audio XA hacia la SPU, así que imagen y sonido van a la par.
+  - `mdec.rs` (libpress): `DecDCTvlc` (el flujo de bits de los `.STR` versión 2, con la tabla de códigos de MPEG-1) y
+    el MDEC (descuantización, IDCT y YCbCr a RGB de 15 bits). `DecDCTin` descomprime el fotograma entero y
+    `DecDCTout` sirve cada franja y llama al callback antes de volver.
+  - `sys.rs`: `VSync` (60 Hz, presenta el fotograma, mezcla el sonido y lee el teclado), callbacks, contadores.
+    `VSync(-1)` da el retrazado si ya toca, porque LEVEL espera dando vueltas sobre el contador.
+  - Lo demás (la tarjeta de memoria), stubs.
+- `src/game/`: partes del juego reescritas en Rust, las que en el original iban en asm a mano o lo transliteraban:
+  `comp.rs` (`Compartment_DrawPolys`: los polígonos de los compartimentos, con niebla, colores animados, luz dinámica
+  y la subdivisión de los que se acercan a la cámara), `skin.rs` (`Skin_TransformBones`: los huesos de los modelos
+  con piel) y `ot.rs` (`Ot_Splice`). Exportan los mismos símbolos para LEVEL y LEVEL2P.
 - `src/video.rs`: la ventana (minifb); enseña la zona de la VRAM que la GPU manda a la pantalla.
-- `src/crash.rs`: el informe de caídas (arriba).
+- `src/crash.rs`: el informe de caídas y el vigilante de cuelgues (arriba).
 - `c/libc.c`: la libc del juego (`printf`, `rand` igual que en la consola…), que build.rs renombra (`psx_printf`…)
   para que no choque con la de Windows.
 
 ## Estado
 
-Fase 2 (menús): la shell arranca entera desde el disco, enseña el aviso legal y el menú principal con sus escenas 3D,
-y se navega con el teclado (sesión informativa de la misión 1, multijugador…). Falta, y por eso se salta o no hace
-nada: el vídeo (los `.STR` de la intro: `St*`, `DecDCT*` y `DsRead2` son stubs), el sonido (`Spu*`, `Ss*`) y la
-tarjeta de memoria (`MemCard*`). Al empezar una misión, `main` pasa a LEVEL, que es la fase 3.
+Fase 3 (la misión 1): la shell arranca desde el disco con los vídeos de la intro (imagen y sonido), sus menús y sus
+sonidos; la sesión informativa de la misión 1 pone su vídeo en el marco de la pared, y al empezar la misión se carga
+LEVEL y se juega: el escenario con niebla y cielo, el arma en primera persona, andar, disparar, recargar, impactos y
+marcas, la música del nivel en flujo desde el CD y los efectos con su volumen por distancia. Falta, y por eso se salta
+o no hace nada: la reverberación y la tarjeta de memoria (`MemCard*`).
+
+Lo que el C hacía con direcciones de la consola, corregido con `#ifdef PORT`: leer o escribir a través de un puntero
+nulo que en la consola apuntaba a RAM baja (`Obj_Create`, `InitRenderObject`, `Obj_SetAnim` con un modelo sin
+animaciones), las direcciones KSEG0 (`0x80000000 | …`) del callback de retrazado, y `Vab_Load`, que se salía del
+bloque que reservaba (en la consola caía en memoria libre; en el PC pisaría el montón).
 
 Un fallo del C que solo sale en x86, corregido con `#ifdef PORT` en dos sitios: el orden de evaluación de los argumentos
 (`Menu_ParseRsc` y `LOAD_STILL` leían un índice antes de que `Rsc_Find` lo escribiera: gcc de MIPS evalúa de izquierda
