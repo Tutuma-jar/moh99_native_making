@@ -1,12 +1,13 @@
 //! La ventana: enseña la zona de la VRAM que la GPU manda a la pantalla (PutDispEnv) y lee el teclado.
 //!
 //! Teclas: flechas (cruceta), Intro (Start), Retroceso (Select), Z (✕), X (○), A (□), S (△), Q/W (L1/R1), 1/2
-//! (L2/R2). F1 alterna entre la pantalla y la VRAM entera (para depurar). F12 guarda una captura. Escape cierra.
+//! (L2/R2). El segundo jugador: I/J/K/L (cruceta), Y (Start), T (Select), N (✕), M (○), H (□), U (△), 7/8 (L1/R1), 9/0
+//! (L2/R2); su mando se conecta al pulsar una de ellas. Los mandos de Windows, en `gamepad`. F1 alterna entre la pantalla y la VRAM entera (para depurar). F12 guarda una captura. Escape cierra.
 //!
 //! Para depurar sin mirar: `MOH_SCREENSHOT=n[,m…]` guarda la pantalla en los fotogramas n, m… (`shot_<n>.bmp`, junto
 //! al ejecutable), `MOH_EXIT=n` cierra en el fotograma n y `MOH_INPUT=300:down,330:cross+start/10` pulsa botones en
 //! esos fotogramas (4 fotogramas, o los que diga `/n`). Botones: up down left right start select cross circle square
-//! triangle l1 r1 l2 r2.
+//! triangle l1 r1 l2 r2; con un 2 delante (`2cross`), los del mando del puerto 2.
 
 use crate::psx::pad::btn;
 use minifb::{Key, KeyRepeat, ScaleMode, Window, WindowOptions};
@@ -25,8 +26,14 @@ struct State {
     frame: u64,
     shots: Vec<u64>,
     exit_at: Option<u64>,
-    /// (fotograma, duración, botones) de MOH_INPUT.
-    script: Vec<(u64, u64, u16)>,
+    /// (fotograma, duración, botones) de MOH_INPUT: los del puerto 1 en los 16 bits bajos y los del 2 en los altos.
+    script: Vec<(u64, u64, u32)>,
+    /// El mando del puerto 2 ya se ha conectado (con sus teclas, MOH_PAD2 o MOH_INPUT).
+    pad2: bool,
+    /// Mandos de Windows conectados, y el fotograma en que se volverá a mirar los que no lo están (XInput tarda en
+    /// responder por un mando que falta).
+    gamepads: [bool; 2],
+    gamepad_probe: u64,
 }
 
 fn button(name: &str) -> Option<u16> {
@@ -49,7 +56,7 @@ fn button(name: &str) -> Option<u16> {
     })
 }
 
-fn input_script() -> Vec<(u64, u64, u16)> {
+fn input_script() -> Vec<(u64, u64, u32)> {
     let Ok(v) = std::env::var("MOH_INPUT") else { return Vec::new() };
     let mut out = Vec::new();
     for item in v.split(',').map(str::trim).filter(|s| !s.is_empty()) {
@@ -61,7 +68,11 @@ fn input_script() -> Vec<(u64, u64, u16)> {
             };
             let mut bits = 0;
             for n in names.split('+') {
-                bits |= button(&n.to_ascii_lowercase())?;
+                let n = n.to_ascii_lowercase();
+                bits |= match n.strip_prefix('2') {
+                    Some(n) => (button(n)? as u32) << 16,
+                    None => button(&n)? as u32,
+                };
             }
             Some((frame.parse().ok()?, dur, bits))
         })();
@@ -123,6 +134,9 @@ pub fn init() {
         shots: env_frames("MOH_SCREENSHOT"),
         exit_at: env_frames("MOH_EXIT").first().copied(),
         script: input_script(),
+        pad2: std::env::var_os("MOH_PAD2").is_some(),
+        gamepads: [false; 2],
+        gamepad_probe: 0,
     };
     WINDOW.with(|cell| *cell.borrow_mut() = Some(state));
 }
@@ -213,10 +227,31 @@ pub fn present() {
             (Key::Key1, btn::L2),
             (Key::Key2, btn::R2),
         ];
-        let mut b = 0;
+        let keys2 = [
+            (Key::I, btn::UP),
+            (Key::K, btn::DOWN),
+            (Key::J, btn::LEFT),
+            (Key::L, btn::RIGHT),
+            (Key::Y, btn::START),
+            (Key::T, btn::SELECT),
+            (Key::N, btn::CROSS),
+            (Key::M, btn::CIRCLE),
+            (Key::H, btn::SQUARE),
+            (Key::U, btn::TRIANGLE),
+            (Key::Key7, btn::L1),
+            (Key::Key8, btn::R1),
+            (Key::Key9, btn::L2),
+            (Key::Key0, btn::R2),
+        ];
+        let mut b: u32 = 0;
         for (k, bit) in keys {
             if w.is_key_down(k) {
-                b |= bit;
+                b |= bit as u32;
+            }
+        }
+        for (k, bit) in keys2 {
+            if w.is_key_down(k) {
+                b |= (bit as u32) << 16;
             }
         }
         for &(f, d, bits) in &st.script {
@@ -224,6 +259,23 @@ pub fn present() {
                 b |= bits;
             }
         }
-        crate::psx::pad::update(b);
+        // Los mandos de Windows: los que faltan se vuelven a buscar cada segundo.
+        let probe = st.frame >= st.gamepad_probe;
+        if probe {
+            st.gamepad_probe = st.frame + 60;
+        }
+        for i in 0..2 {
+            if st.gamepads[i] || probe {
+                let pad = crate::gamepad::read(i as u32);
+                st.gamepads[i] = pad.is_some();
+                b |= (pad.unwrap_or(0) as u32) << (16 * i);
+            }
+        }
+        if b >> 16 != 0 && !st.pad2 {
+            crate::log!("mando 2 conectado");
+            st.pad2 = true;
+        }
+        let p2 = (st.pad2 || st.gamepads[1]).then_some((b >> 16) as u16);
+        crate::psx::pad::update(b as u16, p2);
     });
 }

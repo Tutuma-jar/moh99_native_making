@@ -6,7 +6,7 @@
 //! overlay es devolver esos datos a como venían en el disco, que es lo que hacía leer el archivo.
 
 use crate::log;
-use std::ptr::addr_of_mut;
+use std::ptr::{addr_of, addr_of_mut};
 
 /// Lo que en la consola era la RAM libre detrás del `.bss` del SLUS: el heap del juego (`InitHeap`). Va en el
 /// ejecutable para que quede por debajo de 16 MB (include/gpu.h, addPrim). El original tenía 1 226 768 bytes; aquí
@@ -41,6 +41,13 @@ struct Overlay {
 
 static mut OVERLAYS: Vec<Overlay> = Vec::new();
 
+/// El overlay cargado ("SHELL.BIN", "LEVEL.BIN", "LEVEL2P.BIN"), o "" antes del primero.
+pub static mut CURRENT: &str = "";
+
+pub fn current() -> &'static str {
+    unsafe { *addr_of!(CURRENT) }
+}
+
 pub fn init() {
     unsafe {
         // Lo que hacía el crt0 (`__start`): la base y el tamaño del heap.
@@ -64,6 +71,11 @@ pub fn init() {
         if top >= 1 << 24 {
             log!("AVISO: la RAM acaba por encima de 16 MB; la tabla de ordenación no podrá apuntar ahí");
         }
+        let sp = &top as *const usize as usize;
+        log!("pila en {sp:#x}");
+        if sp >= 1 << 24 {
+            log!("AVISO: la pila está por encima de 16 MB; las primitivas que el juego pone en ella no podrán ir en la tabla de ordenación");
+        }
     }
 }
 
@@ -76,6 +88,8 @@ pub unsafe extern "C" fn port_overlay_load(name: *const i8) -> i32 {
         Some(o) => {
             std::ptr::copy_nonoverlapping(o.initial.as_ptr(), o.start, o.initial.len());
             debug_assert_eq!(o.end as usize - o.start as usize, o.initial.len());
+            CURRENT = o.file;
+            crate::debug::on_overlay(o.file);
             log!("overlay: {} cargado", o.file);
             0
         }

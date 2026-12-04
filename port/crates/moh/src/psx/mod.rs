@@ -2,6 +2,7 @@
 //!
 //! Lo que aún no está escrito lo genera build.rs como stub (`stubs`): devuelve 0 y lo dice la primera vez.
 
+pub mod card;
 pub mod cd;
 pub mod gpu;
 pub mod gte;

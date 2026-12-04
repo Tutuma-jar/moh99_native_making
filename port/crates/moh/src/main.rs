@@ -7,7 +7,9 @@
 
 mod audio;
 mod crash;
+mod debug;
 mod game;
+mod gamepad;
 mod overlay;
 mod psx;
 mod video;

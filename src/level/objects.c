@@ -620,7 +620,12 @@ void FreeRenderObject(RenderObj *mdl, Obj *obj, s32 frames) {
         }
         /* En las llamadas por las piezas `obj` es NULL y el original lee igualmente `obj->type` (en la PS1, memoria
            baja: no falla). */
+#ifdef PORT
+        /* En la PS1 la memoria baja nunca tiene el tipo de un enemigo: las piezas van por Mem_FreeLater. */
+        type = (obj != NULL) ? obj->type : 0;
+#else
         type = obj->type;
+#endif
         if ((type == TYPE_SOLDIER) || (type == TYPE_DOG)) {
             EnemyMeshPool_Release(mdl->buf, frames);
             return;
@@ -649,7 +654,12 @@ void FreeRenderObject(RenderObj *mdl, Obj *obj, s32 frames) {
             mdl->flags = (flags & ~RENDER_OWNS_GEOM);
             mdl->def->geomTaken = 0;
         }
+#ifdef PORT
+        /* En la PS1 la memoria baja nunca tiene el tipo de un enemigo: las piezas van por Mem_FreeLater. */
+        type = (obj != NULL) ? obj->type : 0;
+#else
         type = obj->type;
+#endif
         if ((type != TYPE_SOLDIER) && (type != TYPE_DOG)) {
             if (mdl->buf != 0) {
                 Mem_FreeLater(mdl->buf, frames, s_FreeRenderObject, s_ObjectsCpp, 0x56A);

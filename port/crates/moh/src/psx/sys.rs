@@ -26,7 +26,8 @@ fn tick() {
             std::thread::sleep(next - now);
         }
         NEXT = Some((next + FRAME).max(Instant::now() - FRAME));
-        TICKS.fetch_add(1, Ordering::Relaxed);
+        let n = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
+        crate::debug::tick(n);
         crate::video::present();
         crate::psx::spu::pump();
         if let Some(cb) = VSYNC_CB {

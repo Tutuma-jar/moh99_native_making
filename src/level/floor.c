@@ -309,7 +309,13 @@ s16 Obj_FindFloor(Obj *obj, SVECTOR *outNormal) {
     t = obj->pos;
     g_FloorCell = 0xFFFF;
     r = World_FloorAt((VECTOR *) &t, &g_FloorCell, &sv);
+#ifdef PORT
+    if (outNormal != NULL) { /* en la consola, la normal iba a la dirección 0 */
+        *outNormal = sv;
+    }
+#else
     *outNormal = sv;
+#endif
     obj->cell = g_FloorCell;
     return r;
 }

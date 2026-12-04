@@ -539,6 +539,11 @@ FileInfo *FileList_Find(char *name) {
         }
         p++;
     }
+#ifdef PORT
+    if (base == NULL) { /* sin '\': en la consola se comparaba con la dirección 0 */
+        base = (u8 *) name;
+    }
+#endif
     WHILE(file != NULL) {
         if (inl_NameDiffers(file->info.name, base) == 0) {
             res = &file->info;

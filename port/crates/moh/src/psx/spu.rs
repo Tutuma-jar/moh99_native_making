@@ -10,7 +10,8 @@
 //! Aquí la SPU mezcla, en el hilo del juego, las muestras que tocan por el reloj (`pump`, en cada retrazado y mientras
 //! se espera a un fotograma de vídeo), con el audio del CD (XA, de stream.rs) encima, y las entrega a `audio`. Los
 //! callbacks del juego (IRQ, fin de transferencia) se llaman también en el hilo del juego: el de IRQ al acabar la
-//! mezcla, el de transferencia al acabar `SpuWrite`, que aquí es instantánea. Lo que no se emula: la reverberación, el ruido, la modulación entre voces y el barrido de volumen; la
+//! mezcla, el de transferencia al acabar `SpuWrite`, que aquí es instantánea. Lo que no se emula: la reverberación (el
+//! juego no le manda ninguna voz: ver SsUtReverbOn), el ruido, la modulación entre voces y el barrido de volumen; la
 //! interpolación es lineal en vez de gaussiana.
 
 use crate::audio;
@@ -435,6 +436,12 @@ pub fn cd_push(samples: &[(i16, i16)], rate: u32) {
 }
 
 /// Sin audio del CD pendiente (el vídeo se cortó).
+/// Lo que tarda en mezclarse el audio del CD que llega ahora: lo que ya tiene en cola.
+pub fn cd_latency() -> std::time::Duration {
+    let s = spu();
+    std::time::Duration::from_secs_f64(s.cd.len() as f64 / s.cd_rate.max(1) as f64)
+}
+
 pub fn cd_clear() {
     let s = spu();
     s.cd.clear();
@@ -823,7 +830,11 @@ pub unsafe extern "C" fn SsGetSerialVol(_s: i8, vol: *mut i16) {
     *vol.add(1) = s.cd_vol_r >> 8;
 }
 
-// La reverberación: aún nada.
+// La reverberación. La shell la enciende (tipo 3, «studio medium», profundidad 40), pero en la consola no le llegaba
+// nada: a ella solo van las voces con su bit en SpuSetReverbVoice, que en este juego solo pone libsnd (_SsVmFlush) para
+// las que enciende él desde un VAB con modo de reverberación, y el juego enciende todas las suyas con libspu
+// (SpuSetKeyOnWithAttr, SpuSetKey); el CD tampoco (SsSetSerialAttr sin SS_REV). Así que no se oía, y aquí no se
+// calcula.
 
 #[no_mangle]
 pub extern "C" fn SsUtReverbOn() {}

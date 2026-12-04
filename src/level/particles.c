@@ -22,7 +22,17 @@ void Flash_Trigger(Flash *flash) {
 void Flash_Init(Flash *flash, Obj *obj, Attachment *att, s32 point, u8 *offset) {
     flash->point = point;
     flash->frames = 0;
+#ifdef PORT
+    if (offset == NULL) {
+        /* En la consola se copiaba lo que hubiera en la dirección 0; aquí, ningún desplazamiento. */
+        setVector(&flash->offset, 0, 0, 0);
+        flash->offset.pad = 0;
+    } else {
+        flash->offset = *(SVECTOR *) offset;
+    }
+#else
     flash->offset = *(SVECTOR *) offset;
+#endif
     Handle_Set(&flash->hOwner, obj);
     flash->part = att;
     SpriteDesc_Init(&flash->sprite, 0x3F0, 0x80, 0x1F, 0x1F, 8, 0x3E0, 0xF9, 2, 1);

@@ -273,8 +273,10 @@ fn main() {
     for o in &objs {
         println!("cargo:rustc-link-arg={}", o.display());
     }
-    // Todo por debajo de 16 MB: la tabla de ordenación guarda punteros de 24 bits (include/gpu.h, addPrim).
-    for a in ["/BASE:0x400000", "/FIXED", "/DYNAMICBASE:NO", "/LARGEADDRESSAWARE:NO", "/STACK:0x800000"] {
+    // Todo por debajo de 16 MB: la tabla de ordenación guarda punteros de 24 bits (include/gpu.h, addPrim). También la
+    // pila, porque el juego pone primitivas en ella (Screen_ShowImage): con 2 MB, Windows la deja por debajo de la
+    // imagen (0x400000); con más no cabe ahí y la pone encima del ejecutable, pasados los 16 MB.
+    for a in ["/BASE:0x400000", "/FIXED", "/DYNAMICBASE:NO", "/LARGEADDRESSAWARE:NO", "/STACK:0x200000"] {
         println!("cargo:rustc-link-arg-bins={a}");
     }
 }

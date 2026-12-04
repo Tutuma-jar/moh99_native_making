@@ -177,7 +177,12 @@ void Enemy_PlaceAttachment(Obj *obj, Attachment *att, s32 idx) {
 
 /* Avanza un accesorio suelto. 1 si bota. Al acabar lo deja en el suelo con los ángulos normalizados. */
 s32 Attachment_Fall(Attachment *att, s32 floor) {
+#ifdef PORT
+    /* Coll_WorldFloorAt deja ahí la normal del suelo (8 bytes): con un s32 pisaba los registros guardados. */
+    SVECTOR t;
+#else
     s32 t;
+#endif
     s32 r = 0;
 
     att->prevPos = att->pos;

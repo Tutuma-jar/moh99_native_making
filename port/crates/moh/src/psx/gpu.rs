@@ -776,7 +776,11 @@ pub unsafe extern "C" fn PutDispEnv(env: *mut DispEnv) -> *mut DispEnv {
     g.disp.x = e.disp.x as i32;
     g.disp.y = e.disp.y as i32;
     g.disp.w = e.disp.w as i32;
-    g.disp.h = e.disp.h as i32;
+    // `disp.h` solo elige el modo (más de 256: entrelazado, 480 líneas); lo que se ve lo da `screen.h`, que a 0 son
+    // las 240 líneas de la tele NTSC. La pantalla partida de LEVEL2P pide 120 y enseña las dos vistas, una debajo de la
+    // otra.
+    let lines = if e.screen.h != 0 { e.screen.h as i32 } else { 240 };
+    g.disp.h = if e.disp.h > 256 { lines * 2 } else { lines };
     g.disp.rgb24 = e.isrgb24 != 0;
     env
 }

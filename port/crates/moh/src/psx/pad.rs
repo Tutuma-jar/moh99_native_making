@@ -3,12 +3,14 @@
 //! En la consola, `PadInitDirect(buf1, buf2)` daba dos búferes que la interrupción de cada retrazado rellenaba con lo
 //! que respondía cada puerto: `buf[0]` 0 si hay mando (0xFF si no), `buf[1]` el tipo y la longitud (0x41: digital,
 //! dos bytes), y `buf[2..4]` los botones, a 0 los pulsados. Aquí `update` hace lo mismo en cada `VSync` con el estado
-//! del teclado (`video::buttons`). Solo hay mando en el puerto 1, y digital.
+//! del teclado y de los mandos de Windows (`video`). Los dos puertos dan mandos digitales; el 2 solo está conectado
+//! cuando hay con qué manejarlo (un segundo mando de Windows, sus teclas, `MOH_PAD2` o MOH_INPUT con botones `2…`).
 
 use std::ptr::null_mut;
 
 static mut BUF: [*mut u8; 2] = [null_mut(), null_mut()];
 static mut RUNNING: bool = false;
+static mut PAD2: bool = false;
 
 /// Bits de los botones, como los da el mando (a 1 aquí; en el búfer van negados).
 pub mod btn {
@@ -28,14 +30,20 @@ pub mod btn {
     pub const SQUARE: u16 = 1 << 15;
 }
 
-/// Lo llama `VSync` tras leer el teclado.
-pub fn update(buttons: u16) {
+/// Lo llama `VSync` tras leer el teclado: los botones de cada puerto (None, sin mando).
+pub fn update(p1: u16, p2: Option<u16>) {
     unsafe {
+        PAD2 = p2.is_some();
         if !RUNNING {
             return;
         }
-        if let Some(b) = BUF[0].as_mut() {
+        for (i, buttons) in [Some(p1), p2].into_iter().enumerate() {
+            let Some(b) = BUF[i].as_mut() else { continue };
             let b = b as *mut u8;
+            let Some(buttons) = buttons else {
+                *b = 0xFF;
+                continue;
+            };
             *b = 0;
             *b.add(1) = 0x41;
             *b.add(2) = !(buttons as u8);
@@ -43,9 +51,6 @@ pub fn update(buttons: u16) {
             for i in 4..8 {
                 *b.add(i) = 0x80; // sticks en el centro, por si alguien los mira
             }
-        }
-        if let Some(b) = BUF[1].as_mut() {
-            *(b as *mut u8) = 0xFF;
         }
     }
 }
@@ -73,10 +78,10 @@ pub unsafe extern "C" fn PadStopCom() {
 /// 0: no hay mando; 2: mando estable sin modos que consultar (digital).
 #[no_mangle]
 pub extern "C" fn PadGetState(port: i32) -> i32 {
-    if port == 0 {
-        2
-    } else {
-        0
+    match port {
+        0 => 2,
+        0x10 if unsafe { PAD2 } => 2,
+        _ => 0,
     }
 }
 

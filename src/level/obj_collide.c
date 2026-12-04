@@ -115,6 +115,15 @@ void Obj_SetBoxFromPoints(Obj *obj, SVECTOR *av, SVECTOR *bv, s32 pad) {
    proyectil con arma (`shotWeapon`) cuenta un acierto del jugador, una vez por proyectil (OBJ2_HIT_COUNTED). */
 #ifndef LEVEL2P
 void Obj_Hurt(Obj *obj, s32 damage, Obj *other, s32 unused) {
+#ifdef PORT
+    /* Sin causante (la caída al vacío, Player_Update) se leía la RAM baja de la consola: aquí, un objeto a cero. */
+    Obj noCause;
+
+    if (other == NULL) {
+        memset(&noCause, 0, sizeof(noCause));
+        other = &noCause;
+    }
+#endif
     if (obj->invulnFrames <= 0) {
         s32 left;
         s32 f;
@@ -158,6 +167,14 @@ void Obj_Hurt(Obj *obj, s32 damage, Obj *other, s32 unused) {
    quita una, y si además lleva OBJ_HIT_COUNTED cuenta un acierto a ese jugador cuando el herido no es él. */
 void Obj_Hurt(Obj *obj, s32 dmg, Obj *other, s32 unused) {
     Obj *shooter;
+#ifdef PORT
+    Obj noCause; /* sin causante (la caída al vacío): en la consola se leía la RAM baja */
+
+    if (other == NULL) {
+        memset(&noCause, 0, sizeof(noCause));
+        other = &noCause;
+    }
+#endif
 
     if (obj->invulnFrames > 0) {
         return;
@@ -1164,6 +1181,17 @@ void Obj_CalcHitPoints(Obj *obj, RenderObj *mdl, void *mat, ObjPart *parts, u16 
             case 0xFFFE:
 #ifndef LEVEL2P
                 cam = g_pCameraObj->ctl;
+#elif defined(PORT)
+                /* En Player_Init la cámara aún no existe: el original leía de la memoria baja. */
+                {
+                    Obj *camObj = inl_ObjFromHandle(((PlayerCtl *) obj->ctl)->hCamera);
+
+                    if (camObj == NULL) {
+                        copyVector(&v, &part->offset);
+                        break;
+                    }
+                    cam = camObj->ctl;
+                }
 #else
                 cam = inl_ObjFromHandle(((PlayerCtl *) obj->ctl)->hCamera)->ctl;
 #endif
@@ -1199,6 +1227,15 @@ void Obj_CalcHitPoints(Obj *obj, RenderObj *mdl, void *mat, ObjPart *parts, u16 
                 if (addEye) {
 #ifndef LEVEL2P
                     v.vy += ((CameraCtl *) g_pCameraObj->ctl)->eyeHeight;
+#elif defined(PORT)
+                    /* En Player_Init la cámara aún no existe: el original leía de la memoria baja. */
+                    {
+                        Obj *cam = inl_ObjFromHandle(((PlayerCtl *) obj->ctl)->hCamera);
+
+                        if (cam != NULL) {
+                            v.vy += ((CameraCtl *) cam->ctl)->eyeHeight;
+                        }
+                    }
 #else
                     v.vy += ((CameraCtl *) inl_ObjFromHandle(((PlayerCtl *) obj->ctl)->hCamera)->ctl)->eyeHeight;
 #endif

@@ -8,6 +8,10 @@
 //! Aquí los sectores se leen de la imagen al mismo ritmo, por el reloj: `advance` (desde la mezcla de la SPU y desde
 //! `StGetNext`) lee los que ya tendrían que haber llegado, junta los fotogramas y pasa el audio decodificado a la SPU.
 //! Así el vídeo y el audio van a la par, como en la consola.
+//!
+//! En la consola el audio XA sonaba casi en cuanto se leía; aquí pasa antes por la cola del CD en la SPU y por la de la
+//! tarjeta de sonido (unos 100-150 ms). Para que se vea y se oiga a la vez, cada fotograma se le da al juego cuando
+//! suena el audio que llegó con él (`Frame::due`). Con MOH_AVLOG, moh.log apunta ese retraso en cada fotograma.
 
 use super::cd::{read_raw, RAW};
 use std::collections::VecDeque;
@@ -17,12 +21,14 @@ use std::time::{Duration, Instant};
 struct Frame {
     hdr: [u8; 32],
     data: Vec<u8>,
+    /// Cuándo suena el audio que llegó a la vez que él: antes, `StGetNext` no lo da.
+    due: Instant,
 }
 
 /// Bytes de fotograma por sector (2048 menos la cabecera).
 const PAYLOAD: usize = 2016;
 /// Fotogramas que caben en el anillo; si llegan más sin que el juego los recoja, se pierden (como en la consola).
-const MAX_FRAMES: usize = 4;
+const MAX_FRAMES: usize = 8;
 /// Sectores seguidos sin vídeo para dar el flujo por acabado (pasado el final del archivo).
 const MAX_IDLE: u32 = 300;
 
@@ -117,10 +123,17 @@ impl Stream {
         }
         if b.3 >= n {
             let (_, hdr, mut data, _) = self.building.take().unwrap();
+            let delay = crate::audio::latency() + crate::psx::spu::cd_latency();
+            if std::env::var_os("MOH_AVLOG").is_some() {
+                let n = u32::from_le_bytes(hdr[8..12].try_into().unwrap());
+                crate::log!("vídeo: fotograma {n} listo; su audio suena dentro de {} ms", delay.as_millis());
+            }
             if self.ready.len() + self.taken.len() < MAX_FRAMES {
                 // Margen al final: DecDCTvlc puede leer algo más allá de los datos.
                 data.resize(data.len() + 1024, 0);
-                self.ready.push_back(Box::new(Frame { hdr, data }));
+                self.ready.push_back(Box::new(Frame { hdr, data, due: Instant::now() + delay }));
+            } else if std::env::var_os("MOH_AVLOG").is_some() {
+                crate::log!("vídeo: fotograma perdido (el juego no recoge)");
             }
         }
     }
@@ -221,19 +234,24 @@ pub extern "C" fn StUnSetRing() {
 pub extern "C" fn StSetStream(_mode: u32, _start: u32, _end: u32, _f1: usize, _f2: usize) {}
 
 /// `StGetNext(&datos, &cabecera)`: el siguiente fotograma entero (0), o 1 si no hay. Si la lectura sigue y el
-/// fotograma aún no ha llegado, espera a que llegue: el juego lo esperaba dando vueltas.
+/// fotograma aún no ha llegado (o su audio aún no suena), espera: el juego lo esperaba dando vueltas.
 #[no_mangle]
 pub unsafe extern "C" fn StGetNext(addr: *mut *mut u8, hdr: *mut *mut u8) -> i32 {
     loop {
         crate::psx::spu::pump();
         let s = st();
-        if let Some(mut f) = s.ready.pop_front() {
+        if s.ready.front().is_some_and(|f| f.due <= Instant::now()) {
+            let mut f = s.ready.pop_front().unwrap();
+            if std::env::var_os("MOH_AVLOG").is_some() {
+                let n = u32::from_le_bytes(f.hdr[8..12].try_into().unwrap());
+                crate::log!("vídeo: fotograma {n} al juego, {} ms tarde", f.due.elapsed().as_millis());
+            }
             *addr = f.data.as_mut_ptr();
             *hdr = f.hdr.as_mut_ptr();
             s.taken.push(f);
             return 0;
         }
-        if !s.active {
+        if !s.active && s.ready.is_empty() {
             return 1;
         }
         std::thread::sleep(Duration::from_millis(2));
