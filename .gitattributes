@@ -1,0 +1,4 @@
+# Los scripts de shell se ejecutan en Linux/WSL, también desde un checkout de Windows (/mnt/c/...): siempre con LF,
+# o bash no los lee («bash\r: No such file or directory»).
+*.sh text eol=lf
+.githooks/* text eol=lf
