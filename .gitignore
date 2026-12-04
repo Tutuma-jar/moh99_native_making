@@ -22,6 +22,9 @@ SLUS_*
 # ---------------------------------------------------------------------------
 # ensamblador y datos generados por splat, objetos de referencia de objdiff
 asm/
+# el puerto nativo: los datos de splat que copia port/tools/prepare_data.sh y la salida de cargo
+port/gen/
+port/target/
 expected/
 # salida de compilación (la receta vive en config/units.json)
 build/

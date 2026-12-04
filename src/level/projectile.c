@@ -97,9 +97,14 @@ void Vec_DirToAngles(SVECTOR *dir, s32 *pitch, s32 *yaw) {
     s32 angle = ratan2(dir->vx, dir->vz);
 
     *yaw = angle << 16;
+#ifdef PORT
+    gte_sqr_r(dir->vx, angle, dir->vz);
+    gte_stmac(x, y, z);
+#else
     __asm__ volatile(GTE_INSNS("mtc2 %3, $9\n\tmtc2 %4, $10\n\tmtc2 %5, $11\n\tnop\n\tnop\n\tcop2 0x0A00428\n\t"
                                "mfc2 %0, $25\n\tmfc2 %1, $26\n\tmfc2 %2, $27")
                      : "=r"(x), "=r"(y), "=r"(z) : "r"(dir->vx), "r"(angle), "r"(dir->vz));
+#endif
     x += z;
     *pitch = -((ratan2(dir->vy, SquareRoot0(x))) << 16);
 }
@@ -698,7 +703,11 @@ void Projectile_DrawTracer(Obj *obj, DrawCtx *ctx) {
         return;
     }
     gte_stsxy(&line->x0);
+#ifdef PORT
+    gte_stsz(SCRATCHPAD(0x198));
+#else
     __asm__ volatile(GTE_INSNS("li $10, 0x1F800198\n\tswc2 $19, 0($10)") : : : "$10", "memory");
+#endif
     if (scr->z < 0 || (scr->z >> 4) >= 0x200) {
         return;
     }

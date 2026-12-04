@@ -355,7 +355,11 @@ void FixedGun_Update(Obj *obj) {
         }
         lookZ = ctl->lookGoal.z >> 16;
         lookX = ctl->lookGoal.x >> 16;
+#ifdef PORT
+        gte_ldir(lookX, lookX, lookZ);
+#else
         __asm__ volatile(GTE_INSNS("mtc2 %0, $9\n\tmtc2 %0, $10\n\tmtc2 %1, $11") : : "r"(lookX), "r"(lookZ));
+#endif
         gte_sqr0();
         lookDy = (ctl->lookGoal.y >> 16) - base;
         gte_stmac(lookX, unusedY, lookZ); /* desde aquí, sus cuadrados */

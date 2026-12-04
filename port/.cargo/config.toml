@@ -1,0 +1,3 @@
+# El juego guarda punteros en u32 y en campos de 24 bits: de momento, solo 32 bits (ver port/README.md).
+[build]
+target = "i686-pc-windows-msvc"

@@ -781,8 +781,14 @@ typedef struct TraceHit {
 #define RCntCNT3 0xF2000003
 
 /* Dato imposible y fallo sin remedio: paran en el depurador */
+#ifdef PORT
+void port_assert_fail(const char *file, s32 line);
+#define ASSERT_FAIL() port_assert_fail(__FILE__, __LINE__)
+#define FATAL_STOP() port_assert_fail(__FILE__, __LINE__)
+#else
 #define ASSERT_FAIL() __asm__ volatile("break 0, 1023")
 #define FATAL_STOP() __asm__ volatile("break 0")
+#endif
 
 /* Bits de g_LevelFlags (Level_Run) */
 #define LVL_EXIT_RESTART 0x1 /* saldría con Level_Exit(3); nadie lo enciende */
@@ -1500,7 +1506,12 @@ typedef struct EntityDef5 {
     s32 x58; /* 0x58: variable 19 */
 } EntityDef5;
 
+#ifdef PORT
+extern u8 g_PortScratchpad[0x400]; /* puerto nativo: el scratchpad es un búfer normal */
+#define SCRATCHPAD(off) ((u32) g_PortScratchpad + (off))
+#else
 #define SCRATCHPAD(off) (0x1F800000 + (off)) /* memoria rápida de la consola */
+#endif
 
 /* El scratchpad de los renderizadores: memoria rápida de la consola en 0x1F800190, que cada
    función de dibujo usa como espacio de trabajo. Esta es la vista de los que dibujan sprites y líneas: bandera del
@@ -2385,7 +2396,7 @@ typedef struct ZRange {
     s16 max; /* 0x2 */
 } ZRange;
 
-#define SKIN_ZRANGE ((ZRange *) 0x1F8003FC)
+#define SKIN_ZRANGE ((ZRange *) SCRATCHPAD(0x3FC))
 
 /* Bits de RenderObj.flags. */
 #define RENDER_SHARE_GEOM    0x1 /* usa la geometría del ObjDef sin copiarla */

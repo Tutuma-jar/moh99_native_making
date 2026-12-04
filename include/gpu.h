@@ -211,7 +211,16 @@ typedef struct DR_TWIN {
 #define getTPage(tp, abr, x, y) \
     ((((tp) & 3) << 7) | (((abr) & 3) << 5) | (((y) & 0x100) >> 4) | (((x) & 0x3C0) >> 6) | (((y) & 0x200) << 2))
 #define getClut(x, y) (((y) << 6) | (((x) >> 4) & 0x3F))
+#ifdef PORT
+/* Puerto nativo: la tabla de ordenación sigue guardando punteros de 24 bits. El ejecutable (código, datos y la arena
+   que hace de RAM) se enlaza por debajo de 16 MB (port/crates/moh/build.rs: /FIXED /BASE), así que cabe; si una
+   primitiva quedara más arriba, port_bad_prim lo dice en vez de truncarla en silencio. */
+void port_bad_prim(void *p);
+#define addPrim(ot, p) ((u32)(p) >> 24 ? port_bad_prim(p) : (void) 0, \
+    ((P_TAG *)(p))->addr = ((P_TAG *)(ot))->addr, ((P_TAG *)(ot))->addr = (u32)(p))
+#else
 #define addPrim(ot, p) (((P_TAG *)(p))->addr = ((P_TAG *)(ot))->addr, ((P_TAG *)(ot))->addr = (u32)(p))
+#endif
 
 /* Vértice n (x, y) y color n (r, g, b y lo que siga) de una primitiva como palabra. */
 #define PRIM_XY(p, n)  (*(s32 *) &(p)->x##n)

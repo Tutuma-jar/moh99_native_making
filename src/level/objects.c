@@ -1388,7 +1388,11 @@ void Obj_CollideAll(Obj *head) {
         gte_sqr0();
         {
             s32 x, y, z;
+#ifdef PORT
+            gte_stmac(x, y, z);
+#else
             __asm__ volatile(GTE_INSNS("mfc2 %0, $25\n mfc2 %1, $26\n mfc2 %2, $27") : "=r"(x), "=r"(y), "=r"(z));
+#endif
             rayLenSq = x + y + z;
         }
         VectorNormalSS(&dir, &dir);

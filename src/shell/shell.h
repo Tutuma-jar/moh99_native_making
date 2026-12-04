@@ -4,7 +4,12 @@
 #include "common.h"
 
 /* Valor imposible: para en el depurador. */
+#ifdef PORT
+void port_assert_fail(const char *file, s32 line);
+#define ASSERT_FAIL() port_assert_fail(__FILE__, __LINE__)
+#else
 #define ASSERT_FAIL() __asm__ volatile("break 0, 8")
+#endif
 
 /* Acceso a un campo aún sin estructura (salida de m2c): se sustituye al tipar el objeto. */
 #define FIELD(ptr, type, off) (*(type *)((u8 *)(ptr) + (off)))

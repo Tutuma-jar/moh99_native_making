@@ -121,9 +121,11 @@ extern void *g_CdReadPrevCb[]; /* callback anterior */
 extern Overlay g_Overlays[];
 /* Entradas de los tres overlays, que g_Overlays cita por su nombre (config/symbols.slus_009.74.txt). El SLUS se enlaza
  * aparte de ellos: aquí se fija la dirección que tienen en su build (research BV2), como D_80000000 o __main. */
+#ifndef PORT /* en el puerto, los overlays se enlazan con el resto y las entradas son símbolos de verdad */
 __asm__(".globl shell_entry\n\t.set shell_entry, 0x8005FC28\n\t"
         ".globl level_entry\n\t.set level_entry, 0x80064374\n\t"
         ".globl level2p_entry\n\t.set level2p_entry, 0x8005F280");
+#endif
 extern GameState g_GameOpts;
 extern u8 g_PadBufs[]; /* búferes de los dos mandos */
 extern u8 g_DirNames[];
@@ -416,11 +418,16 @@ void *malloc(s32 size) {
 }
 
 /* Cortan las interrupciones guardando el registro de estado en la pila, y lo reponen. */
+#ifdef PORT /* en el PC no hay interrupciones que cortar */
+#define INTS_OFF() ((void) 0)
+#define INTS_ON() ((void) 0)
+#else
 #define INTS_OFF() \
     __asm__ volatile(GTE_INSNS("mfc0 $2, $12\n\tnop\n\taddi $29, $29, -4\n\tsw $2, 0($29)\n\t" \
                                "addiu $3, $0, -1026\n\tand $2, $2, $3\n\tmtc0 $2, $12\n\tnop") : : : "$2", "$3")
 #define INTS_ON() \
     __asm__ volatile(GTE_INSNS("lw $2, 0($29)\n\taddi $29, $29, 4\n\tmtc0 $2, $12\n\tnop") : : : "$2")
+#endif
 
 /* Reserva `size` bytes (en unidades de 16, más la cabecera) del primer bloque libre que quepa desde g_HeapRover, con las
  * interrupciones cortadas. `a` y `b` van a la cabecera del bloque (`b` con el bit de uso y el número de serie);
@@ -689,7 +696,15 @@ void main(void) {
 RODATA_PAD(1);
 
 /* Carga un overlay del CD en su dirección y limpia la caché de instrucciones (-1 si falla la carga). */
+#ifdef PORT
+/* Puerto nativo: el código de los tres overlays ya está en el ejecutable. «Cargar» uno es devolver sus datos al estado
+   del disco, como hacía la lectura del archivo (port/crates/moh/src/overlay.rs). */
+s32 port_overlay_load(char *name);
+#endif
 s32 LoadOverlayFile(char *name, void *dst) {
+#ifdef PORT
+    return port_overlay_load(name);
+#else
     s32 size;
     s32 ret = 0;
 
@@ -700,12 +715,15 @@ s32 LoadOverlayFile(char *name, void *dst) {
     FlushCache();
     ExitCriticalSection();
     return ret;
+#endif
 }
 
 /* Aquí acababa un archivo fuente original: la siguiente función empieza alineada en 0x80037370
  * y el original tiene un nop de relleno. Con INCLUDE_ASM venía dentro del .s; en C hay que
  * pedirlo. */
+#ifndef PORT
 __asm__(".align 3");
+#endif
 
 /* Lee `nsectors` sectores desde `sector` a `buf`, reintentando hasta que DsReadSync acaba bien. */
 void CdReadSectors(s32 nsectors, s32 sector, void *buf) {
@@ -1025,7 +1043,9 @@ void DirCacheAdd(u8 *name, DirLoc *loc, s32 hash) {
 }
 
 /* Fin del archivo fuente original: relleno hasta 0x80037D90, donde empiezan los datos. */
+#ifndef PORT
 __asm__(".align 3");
+#endif
 
 INCLUDE_RODATA("asm/main/nonmatchings/main_text2", s_NoRootDirectory);
 

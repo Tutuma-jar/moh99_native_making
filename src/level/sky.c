@@ -49,10 +49,14 @@ void Moon_Draw(DrawCtx *unused, s32 bufIdx, void *ot) {
     s32 flag;
     POLY_FT4 *prim;
 
+#ifdef PORT
+    gte_ldv3(&g_MoonPos, &g_MoonRight, &g_MoonDown);
+#else
     __asm__ volatile(GTE_INSNS("la $9, g_MoonPos\n\tla $10, g_MoonRight\n\tla $11, g_MoonDown\n\t"
                                "lwc2 $0, 0($9)\n\tlwc2 $1, 4($9)\n\tlwc2 $2, 0($10)\n\tlwc2 $3, 4($10)\n\t"
                                "lwc2 $4, 0($11)\n\tlwc2 $5, 4($11)")
                      : : : "$9", "$10", "$11");
+#endif
     gte_rtpt();
     gte_getflg_n(flag);
     if (flag < 0) {

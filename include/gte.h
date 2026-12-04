@@ -57,6 +57,119 @@ typedef struct {
     u8 cd;
 } CVECTOR;
 
+#ifdef PORT
+/*
+ * Puerto nativo (port/): el GTE es software (port/crates/moh-psx/src/gte.rs). Cada macro hace lo mismo que su versión
+ * en asm de abajo, instrucción por instrucción: mtc2/mfc2 (registros de datos), ctc2/cfc2 (de control), lwc2/swc2
+ * (memoria <-> registro de datos) y cop2 (orden, con el mismo inmediato que en el original).
+ */
+void port_gte_mtc2(u32 reg, u32 val);
+u32 port_gte_mfc2(u32 reg);
+void port_gte_ctc2(u32 reg, u32 val);
+u32 port_gte_cfc2(u32 reg);
+void port_gte_cmd(u32 op);
+
+#define GTE_W32(p, off) (*(u32 *) ((u8 *) (p) + (off)))
+#define GTE_U16(p, off) ((u32) * (u16 *) ((u8 *) (p) + (off)))
+#define GTE_S16(p, off) ((u32) (s32) * (s16 *) ((u8 *) (p) + (off)))
+#define GTE_MTC2(v, n) port_gte_mtc2((n), (u32) (v))
+#define GTE_CTC2(v, n) port_gte_ctc2((n), (u32) (v))
+
+#define gte_SetRotMatrix(r0) do { GTE_CTC2(GTE_W32(r0, 0), 0); GTE_CTC2(GTE_W32(r0, 4), 1); \
+    GTE_CTC2(GTE_W32(r0, 8), 2); GTE_CTC2(GTE_W32(r0, 12), 3); GTE_CTC2(GTE_W32(r0, 16), 4); } while (0)
+#define gte_SetTransMatrix(r0) do { GTE_CTC2(GTE_W32(r0, 20), 5); GTE_CTC2(GTE_W32(r0, 24), 6); \
+    GTE_CTC2(GTE_W32(r0, 28), 7); } while (0)
+#define gte_SetTransVector(r0) do { GTE_CTC2(GTE_W32(r0, 0), 5); GTE_CTC2(GTE_W32(r0, 4), 6); \
+    GTE_CTC2(GTE_W32(r0, 8), 7); } while (0)
+#define gte_ldv0(r0) do { GTE_MTC2(GTE_W32(r0, 0), 0); GTE_MTC2(GTE_W32(r0, 4), 1); } while (0)
+#define gte_rtv0() port_gte_cmd(0x0486012)
+#define gte_rt() port_gte_cmd(0x0480012)
+#define gte_stlvnl(r0) do { GTE_W32(r0, 0) = port_gte_mfc2(25); GTE_W32(r0, 4) = port_gte_mfc2(26); \
+    GTE_W32(r0, 8) = port_gte_mfc2(27); } while (0)
+#define gte_lddp(r0) GTE_MTC2(r0, 8)
+#define gte_lddp_n(r0) GTE_MTC2(r0, 8)
+#define gte_ldsv(r0) do { GTE_MTC2(GTE_U16(r0, 0), 9); GTE_MTC2(GTE_U16(r0, 2), 10); GTE_MTC2(GTE_U16(r0, 4), 11); } while (0)
+#define gte_gpf12() port_gte_cmd(0x0198003D)
+#define gte_stsv(r0) do { ((u16 *) (r0))[0] = (u16) port_gte_mfc2(9); ((u16 *) (r0))[1] = (u16) port_gte_mfc2(10); \
+    ((u16 *) (r0))[2] = (u16) port_gte_mfc2(11); } while (0)
+#define gte_stsv_mac(r0) do { ((u16 *) (r0))[0] = (u16) port_gte_mfc2(25); ((u16 *) (r0))[1] = (u16) port_gte_mfc2(26); \
+    ((u16 *) (r0))[2] = (u16) port_gte_mfc2(27); } while (0)
+#define gte_stflg(r0) (*(u32 *) (r0) = port_gte_cfc2(31))
+#define gte_getflg(r0) ((r0) = port_gte_cfc2(31))
+#define gte_getflg_n(r0) ((r0) = port_gte_cfc2(31))
+#define gte_ldsxy3(r0, r1, r2) do { GTE_MTC2(GTE_W32(r0, 0), 12); GTE_MTC2(GTE_W32(r1, 0), 13); \
+    GTE_MTC2(GTE_W32(r2, 0), 14); } while (0)
+#define gte_nclip() port_gte_cmd(0x1400006)
+#define gte_ldsz3(r0, r1, r2) do { GTE_MTC2(r0, 17); GTE_MTC2(r1, 18); GTE_MTC2(r2, 19); } while (0)
+#define gte_ldsxy3_r(r0, r1, r2) do { GTE_MTC2(r0, 12); GTE_MTC2(r2, 14); GTE_MTC2(r1, 13); } while (0)
+#define gte_avsz3() port_gte_cmd(0x158002D)
+#define gte_dpct() port_gte_cmd(0x0F8002A)
+#define gte_getotz(r0) ((r0) = port_gte_mfc2(7))
+#define gte_getmac0(r0) ((r0) = port_gte_mfc2(24))
+#define gte_stsxy3_gt3(r0) do { GTE_W32(r0, 8) = port_gte_mfc2(12); GTE_W32(r0, 0x14) = port_gte_mfc2(13); \
+    GTE_W32(r0, 0x20) = port_gte_mfc2(14); } while (0)
+#define gte_ldrgb3c(r0, r1, r2) do { GTE_MTC2(GTE_W32(r0, 0), 20); GTE_MTC2(GTE_W32(r1, 0), 21); \
+    GTE_MTC2(GTE_W32(r2, 0), 22); GTE_MTC2(GTE_W32(r2, 0), 6); } while (0)
+#define gte_strgb3_gt3(r0) do { GTE_W32(r0, 4) = port_gte_mfc2(20); GTE_W32(r0, 0x10) = port_gte_mfc2(21); \
+    GTE_W32(r0, 0x1C) = port_gte_mfc2(22); } while (0)
+#define gte_stopz(r0) (GTE_W32(r0, 0) = port_gte_mfc2(24))
+#define gte_stdp(r0) (GTE_W32(r0, 0) = port_gte_mfc2(8))
+#define gte_stotz(r0) (GTE_W32(r0, 0) = port_gte_mfc2(7))
+#define gte_ncct() port_gte_cmd(0x118043F)
+#define gte_strgb3(r0, r1, r2) do { GTE_W32(r0, 0) = port_gte_mfc2(20); GTE_W32(r1, 0) = port_gte_mfc2(21); \
+    GTE_W32(r2, 0) = port_gte_mfc2(22); } while (0)
+#define gte_ldrgb(r0) GTE_MTC2(GTE_W32(r0, 0), 6)
+#define gte_stsxy3_m(r0, r1, r2) do { *(u32 *) &(r0) = port_gte_mfc2(12); *(u32 *) &(r1) = port_gte_mfc2(13); \
+    *(u32 *) &(r2) = port_gte_mfc2(14); } while (0)
+#define gte_ldopv1SV(r0) do { GTE_CTC2(GTE_S16(r0, 0), 0); GTE_CTC2(GTE_S16(r0, 2), 2); GTE_CTC2(GTE_S16(r0, 4), 4); } while (0)
+#define gte_ldopv2SV(r0) do { GTE_MTC2(GTE_S16(r0, 0), 9); GTE_MTC2(GTE_S16(r0, 2), 10); GTE_MTC2(GTE_S16(r0, 4), 11); } while (0)
+#define gte_op12() port_gte_cmd(0x178000C)
+#define gte_rtps() port_gte_cmd(0x0180001)
+#define gte_stsxy(r0) (GTE_W32(r0, 0) = port_gte_mfc2(14))
+#define gte_rtpt() port_gte_cmd(0x0280030)
+#define gte_stsxy3(r0, r1, r2) do { GTE_W32(r0, 0) = port_gte_mfc2(12); GTE_W32(r1, 0) = port_gte_mfc2(13); \
+    GTE_W32(r2, 0) = port_gte_mfc2(14); } while (0)
+#define gte_ldlvl(r0) do { GTE_MTC2(GTE_W32(r0, 0), 9); GTE_MTC2(GTE_W32(r0, 4), 10); GTE_MTC2(GTE_W32(r0, 8), 11); } while (0)
+#define gte_sqr0() port_gte_cmd(0x0A00428)
+#define gte_ldsvrtrow0(r0) do { GTE_CTC2(GTE_W32(r0, 0), 0); GTE_CTC2(GTE_W32(r0, 4), 1); } while (0)
+#define gte_rtir_sf0() port_gte_cmd(0x041E012)
+#define gte_ldv3(r0, r1, r2) do { GTE_MTC2(GTE_W32(r0, 0), 0); GTE_MTC2(GTE_W32(r0, 4), 1); \
+    GTE_MTC2(GTE_W32(r1, 0), 2); GTE_MTC2(GTE_W32(r1, 4), 3); GTE_MTC2(GTE_W32(r2, 0), 4); \
+    GTE_MTC2(GTE_W32(r2, 4), 5); } while (0)
+#define gte_SetGeomScreen(r0) GTE_CTC2(r0, 26)
+#define gte_stsz(r0) (GTE_W32(r0, 0) = port_gte_mfc2(19))
+#define gte_ldir(a, b, c) do { GTE_MTC2(a, 9); GTE_MTC2(b, 10); GTE_MTC2(c, 11); } while (0)
+#define gte_stmac(a, b, c) do { (a) = port_gte_mfc2(25); (b) = port_gte_mfc2(26); (c) = port_gte_mfc2(27); } while (0)
+#define gte_mfc2(r0, n) ((r0) = port_gte_mfc2(n))
+#define gte_mfc2_nop(r0, n) ((r0) = port_gte_mfc2(n))
+#define gte_nop() ((void) 0)
+#define gte_rtv0_n() port_gte_cmd(0x0486012)
+#define gte_cfc2(r0, n) ((r0) = port_gte_cfc2(n))
+#define gte_ctc2(r0, n) GTE_CTC2(r0, n)
+#define gte_ctc2_n(r0, n) GTE_CTC2(r0, n)
+#define gte_ctc2_2(r0, n, m) do { GTE_CTC2(r0, n); GTE_CTC2(r0, m); } while (0)
+#define gte_getsz3(a, b, c) do { (a) = port_gte_mfc2(17); (b) = port_gte_mfc2(18); (c) = port_gte_mfc2(19); } while (0)
+#define gte_stsxy3_at(r0, o0, o1, o2) do { GTE_W32(r0, o0) = port_gte_mfc2(12); GTE_W32(r0, o1) = port_gte_mfc2(13); \
+    GTE_W32(r0, o2) = port_gte_mfc2(14); } while (0)
+#define gte_sqr_r(a, b, c) do { GTE_MTC2(a, 9); GTE_MTC2(b, 10); GTE_MTC2(c, 11); port_gte_cmd(0x0A00428); } while (0)
+#define gte_sqr_r2(a, b) do { GTE_MTC2(a, 9); GTE_MTC2(a, 10); GTE_MTC2(b, 11); port_gte_cmd(0x0A00428); } while (0)
+#define gte_ldv0_r(xy, z) do { GTE_MTC2(xy, 0); GTE_MTC2(z, 1); } while (0)
+#define gte_ldv0_xy(xy) do { GTE_MTC2(xy, 0); GTE_MTC2(0, 1); } while (0)
+#define gte_dotrow0(row, v) do { GTE_CTC2(GTE_W32(row, 0), 0); GTE_CTC2(GTE_W32(row, 4), 1); \
+    GTE_MTC2(GTE_U16(v, 0), 9); GTE_MTC2(GTE_U16(v, 2), 10); GTE_MTC2(GTE_U16(v, 4), 11); \
+    port_gte_cmd(0x041E012); } while (0)
+#define gte_dotsv(v) do { GTE_MTC2(GTE_U16(v, 0), 9); GTE_MTC2(GTE_U16(v, 2), 10); GTE_MTC2(GTE_U16(v, 4), 11); \
+    port_gte_cmd(0x041E012); } while (0)
+#define gte_dotrows02(a, b, v) do { GTE_CTC2(GTE_W32(a, 0), 0); GTE_CTC2(GTE_W32(a, 4), 1); \
+    GTE_CTC2(GTE_W32(b, 0), 3); GTE_CTC2(GTE_W32(b, 4), 4); \
+    GTE_MTC2(GTE_U16(v, 0), 9); GTE_MTC2(GTE_U16(v, 2), 10); GTE_MTC2(GTE_U16(v, 4), 11); \
+    port_gte_cmd(0x041E012); } while (0)
+#define gte_ldsvrtrow2(r0) do { GTE_CTC2(GTE_W32(r0, 0), 3); GTE_CTC2(GTE_W32(r0, 4), 4); } while (0)
+#define gte_SetBackColor(r, g, b) do { GTE_CTC2((r) << 4, 13); GTE_CTC2((g) << 4, 14); GTE_CTC2((b) << 4, 15); } while (0)
+#define gte_SetFarColor(r, g, b) do { GTE_CTC2((r) << 4, 21); GTE_CTC2((g) << 4, 22); GTE_CTC2((b) << 4, 23); } while (0)
+
+#else /* !PORT */
+
 /*
  * Macros del SDK (inline_c.h de PSY-Q) que ya se han identificado en el código. Cargan registros
  * de control del GTE desde un MATRIX (m[3][3] en s16 con relleno hasta 0x14, t[3] en s32).
@@ -228,5 +341,7 @@ typedef struct {
 #define gte_ctc2_2(r0, n, m) __asm__ volatile(GTE_INSNS("ctc2 %0, $" #n "\n\tctc2 %0, $" #m) : : "r"(r0))
 /* gte_lddp tras un nop. */
 #define gte_lddp_n(r0) __asm__ volatile(GTE_INSNS("nop\n\tmtc2 %0, $8") : : "r"(r0))
+
+#endif /* PORT */
 
 #endif /* GTE_H */

@@ -7,7 +7,23 @@
  * - SKIP_ASM (CI, research R4): no incluye nada, para compilar solo el C sin archivos del juego.
  * - M2CTX / PERMUTER: herramientas de decompilación que no deben ver el asm.
  * splat NO regenera este archivo (generate_asm_macros_files: False en la config de splat).
+ * - PORT (puerto nativo, port/): no hay asm de MIPS; todo lo de este archivo queda vacío.
  */
+#ifdef PORT
+
+#define INCLUDE_ASM(FOLDER, NAME)
+/* Las cadenas y tablas de `.rodata` las traduce port/crates/moh/build.rs desde el asm de splat: en una pasada solo
+   de preprocesador (PORT_LIST_RODATA) cada INCLUDE_RODATA deja una marca con su archivo, y en la compilación nada. */
+#ifdef PORT_LIST_RODATA
+#define INCLUDE_RODATA(FOLDER, NAME) PORT_RODATA_MARK FOLDER #NAME
+#else
+#define INCLUDE_RODATA(FOLDER, NAME)
+#endif
+#define ASM_PAD(N)
+#define RODATA_PAD(N)
+
+#else /* !PORT */
+
 #if !defined(M2CTX) && !defined(PERMUTER) && !defined(SKIP_ASM)
 
 #ifndef INCLUDE_ASM
@@ -75,5 +91,7 @@ __asm__(".include \"include/macro.inc\"\n");
         "    .endr\n" \
         ".popsection\n" \
     )
+
+#endif /* PORT */
 
 #endif /* INCLUDE_ASM_H */

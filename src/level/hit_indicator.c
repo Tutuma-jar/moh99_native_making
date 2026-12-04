@@ -117,11 +117,17 @@ void HitIndicator_SetQuad(Obj *obj, s32 buf) {
     RotMatrixZ(-(((PlayerCtl *) obj->ctl)->yaw >> 16), &m);
     gte_SetRotMatrix(&m);
     gte_SetTransMatrix(&m);
+#ifdef PORT
+    gte_SetGeomScreen(400);
+    gte_ldv3(&g_HitQuadV0, &g_HitQuadV1, &g_HitQuadV2);
+    gte_rtpt();
+#else
     __asm__ volatile(GTE_INSNS("li $10, 400\n\tctc2 $10, $26\n\t"
                                "la $11, g_HitQuadV0\n\tla $15, g_HitQuadV1\n\tla $10, g_HitQuadV2\n\t"
                                "lwc2 $0, 0($11)\n\tlwc2 $1, 4($11)\n\tlwc2 $2, 0($15)\n\tlwc2 $3, 4($15)\n\t"
                                "lwc2 $4, 0($10)\n\tlwc2 $5, 4($10)\n\tnop\n\tnop\n\tcop2 0x0280030")
                      : : : "$10", "$11", "$15");
+#endif
     gte_stsxy3(&sxy0, &sxy1, &sxy2);
     /* Los cuatro puntos del cuadro, simétricos alrededor del primero, con X al doble (píxeles estrechos) y llevados
        a la esquina de la pantalla. */
