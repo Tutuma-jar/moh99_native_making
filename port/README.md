@@ -38,6 +38,10 @@ resolución de la consola y con los vértices en posiciones de subpíxel, así q
 y `MOH_RENDER=soft` pinta la ventana por software, con la imagen de la consola tal cual (también si falta la DLL o no hay
 tarjeta que valga). Con cualquiera de ellos el juego hace lo mismo: una partida grabada con uno se repite con otro.
 
+`MOH_WIDE=1` juega las misiones en panorámico (16:9): se ve más a los lados y el marcador conserva sus proporciones,
+centrado en la zona 4:3. Los menús y los vídeos siguen en 4:3. Esto sí cambia lo que el juego ve (la cámara recorta
+menos), así que una grabación apunta si se hizo en panorámico y se repite igual.
+
 Teclas: flechas (cruceta), Intro (Start), Retroceso (Select), Z (✕), X (○), A (□), S (△), Q/W (L1/R1), 1/2 (L2/R2).
 El segundo jugador (pantalla partida): I/J/K/L (cruceta), Y (Start), T (Select), N (✕), M (○), H (□), U (△), 7/8
 (L1/R1), 9/0 (L2/R2); su mando queda conectado al pulsar una de ellas. Los mandos de Windows (XInput) también valen: el
@@ -197,6 +201,12 @@ port/tools/verify_matching.sh [ruta del clon]   # copia include/ y src/ de este 
   tabla que se busca por el valor entero de la primitiva (si dos vértices dan el mismo entero gana el último, con un
   error de menos de un píxel de la consola). Nada de esto vuelve al juego. Va en una DLL para que wgpu no agrande
   `moh.exe` (arriba); la interfaz es `crates/moh_gfx/src/api.rs`.
+- Panorámico (`MOH_WIDE`, solo con LEVEL o LEVEL2P cargado): el GTE encoge la X proyectada a 3/4 alrededor del centro
+  y `camera.c` (bajo `PORT`) ensancha 4/3 el recorte horizontal de la vista, así que cabe un tercio más de escena en los
+  mismos 512 píxeles, que la ventana estira a 16:9. Lo plano (marcador, textos, mira) se encoge a 3/4 en la DLL para que
+  no salga ancho: en la tabla de cada vista es lo que va tras la entrada 0 (el escenario va antes), más lo que no va en
+  una tabla de vista y `DrawPrim`; los rellenos sin textura de todo el ancho (fundidos, separador de la pantalla
+  partida) se quedan como están.
 - `src/crash.rs`: el informe de caídas y el vigilante de cuelgues (arriba).
 - `src/sony.rs`: los mandos de Sony, que Windows no da por XInput: un hilo los busca y otro por mando lee sus
   informes HID.
@@ -212,8 +222,10 @@ port/tools/verify_matching.sh [ruta del clon]   # copia include/ y src/ de este 
 Fase 5 empezada (alta resolución, panorámico y 64 bits). Hecho: el renderizador por GPU, a 4× y con precisión de
 subpíxel (comprobado con la shell, la sesión informativa y la misión 1; una grabación hecha con él se repite con la
 ventana por software con todas las huellas iguales). Los vídeos de 24 bits y lo que el juego pinta para usarlo de
-textura siguen a la resolución de la consola. Falta: panorámico, texturas con corrección de perspectiva (como opción) y
-64 bits.
+textura siguen a la resolución de la consola. También el panorámico (misión 1 y pantalla partida; una grabación en
+panorámico se repite con todas las huellas iguales). El marcador panorámico va encogido en el centro en vez de pegado a
+los bordes, y algún objeto plano que el juego pinta en la escena (la luna) sale ancho. Falta: texturas con corrección
+de perspectiva (como opción) y 64 bits.
 
 Fase 4 (determinismo) acabada: el juego hace siempre lo mismo con la misma entrada; se graban y repiten partidas con
 la huella de la memoria en cada retrazado (comprobado con la intro y sus vídeos, la sesión informativa, la misión 1

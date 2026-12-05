@@ -384,7 +384,9 @@ impl Gte {
         self.ir[3] = ir3 as i16;
         self.push_sz(z_unshifted >> 12);
         let div = self.divide();
-        let (fx, fy) = (div * self.ir[1] as i64 + self.ofx as i64, div * self.ir[2] as i64 + self.ofy as i64);
+        // Panorámico (gfx.rs): la X, a 3/4 de la distancia al centro.
+        let px = if crate::gfx::wide() { div * self.ir[1] as i64 * 3 / 4 } else { div * self.ir[1] as i64 };
+        let (fx, fy) = (px + self.ofx as i64, div * self.ir[2] as i64 + self.ofy as i64);
         let (x, y) = (fx >> 16, fy >> 16);
         self.push_sxy(x, y);
         // La posición con sus 16 bits de fracción, para el renderizador por GPU (no cambia nada de lo que ve el juego).

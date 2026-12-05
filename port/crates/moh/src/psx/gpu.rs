@@ -94,6 +94,8 @@ struct Gpu {
     // Bit de máscara (E6).
     set_mask: bool,
     check_mask: bool,
+    /// Lo que se está pintando es 2D (para el panorámico, gfx.rs): lo que cuelga de la entrada 0 de una vista.
+    hud: bool,
     disp: Display,
 }
 
@@ -114,6 +116,7 @@ static mut GPU: Gpu = Gpu {
     twoy: 0,
     set_mask: false,
     check_mask: false,
+    hud: true,
     disp: Display { x: 0, y: 0, w: 320, h: 240, rgb24: false, enabled: false },
 };
 static mut DRAW_SYNC_CB: Option<unsafe extern "C" fn()> = None;
@@ -584,6 +587,7 @@ impl Gpu {
             win: self.twmx | (self.twmy << 5) | (self.twox << 10) | (self.twoy << 15),
             semi: semi.then_some(self.abr),
             raw,
+            hud: self.hud && crate::gfx::wide(),
         }
     }
 }
@@ -741,11 +745,20 @@ pub unsafe extern "C" fn DrawOTag(ot: *const u32) {
     crate::gfx::begin_draw();
     let mut p = ot;
     let mut guard = 0u32;
+    // Lo 2D (para el panorámico): LEVEL dibuja su tabla desde la entrada 0x1FF (LEVEL2P, desde la 0x3FF, con 0x200 por
+    // vista), y marcador, textos y mira cuelgan de la entrada 0 de cada vista. Lo que no es una de esas tablas
+    // (pantallas de carga, una sola primitiva) es todo 2D.
+    g.hud = true;
     loop {
         let tag = *p;
         let len = (tag >> 24) as usize;
         if len > 0 {
             g.gp0_block(p.add(1), len);
+        } else if p <= ot {
+            let d = (ot as usize - p as usize) / 4;
+            if (ot as usize - p as usize) % 4 == 0 && d < 0x400 {
+                g.hud = d % 0x200 == 0x1FF;
+            }
         }
         let next = tag & OT_END;
         if next == OT_END {
@@ -767,6 +780,7 @@ pub unsafe extern "C" fn DrawOTag(ot: *const u32) {
 pub unsafe extern "C" fn DrawPrim(p: *const u32) {
     let len = (*p >> 24) as usize;
     crate::gfx::begin_draw();
+    gpu().hud = true;
     gpu().gp0_block(p.add(1), len);
     crate::gfx::end_draw(false);
 }

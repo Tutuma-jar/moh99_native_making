@@ -547,6 +547,22 @@ impl Gfx {
         let Some(sc) = self.scissor(m.area[0], m.area[1], m.area[2], m.area[3]) else { return };
         let s = self.scale as f32;
         let textured = m.textured != 0;
+        // Panorámico: lo 2D, a 3/4 del ancho alrededor del centro del área de dibujo (la ventana lo estira 4/3), salvo
+        // los rellenos lisos de todo el ancho (fundidos, destellos), que tienen que seguir cubriéndolo.
+        let squeezed;
+        let vs = if m.hud != 0 && !vs.is_empty() {
+            let (lo, hi) = vs.iter().fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v.x), hi.max(v.x)));
+            let full = !textured && lo <= m.area[0] as f32 && hi >= m.area[2] as f32;
+            if full {
+                vs
+            } else {
+                let cx = (m.area[0] + m.area[2] + 1) as f32 / 2.0;
+                squeezed = vs.iter().map(|v| Vert { x: cx + (v.x - cx) * 0.75, ..*v }).collect::<Vec<_>>();
+                &squeezed[..]
+            }
+        } else {
+            vs
+        };
         let mut tex = 0;
         if textured {
             tex = (m.clut & 0xFFFF)
@@ -670,7 +686,13 @@ impl Gfx {
                 multiview_mask: None,
             });
             // La proporción de la tele (4:3), con bandas negras; la VRAM entera, 2:1.
-            let aspect = if sh.vram != 0 { 2.0 } else { 4.0 / 3.0 };
+            let aspect = if sh.vram != 0 {
+                2.0
+            } else if sh.wide != 0 && sh.rgb24 == 0 {
+                16.0 / 9.0
+            } else {
+                4.0 / 3.0
+            };
             let (w, h) = (width as f32, height as f32);
             let (vw, vh) = if w / h > aspect { (h * aspect, h) } else { (w, w / aspect) };
             pass.set_viewport((w - vw) / 2.0, (h - vh) / 2.0, vw, vh, 0.0, 1.0);
@@ -788,6 +810,7 @@ pub extern "C" fn gfx_fill(x: i32, y: i32, w: i32, h: i32, color: u32) {
             win: 0,
             semi: -1,
             raw: 0,
+            hud: 0,
         };
         g.quad(&m, x as f32, y as f32, w as f32, h as f32, color, (0.0, 0.0));
     }

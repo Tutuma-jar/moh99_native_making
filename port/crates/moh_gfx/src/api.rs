@@ -2,7 +2,7 @@
 //! `#[path]` (src/gfx.rs), así que los dos lados ven las mismas definiciones.
 
 /// Sube cuando cambia cualquier cosa de este archivo o de las funciones exportadas: moh.exe no carga una DLL de otra.
-pub const API_VERSION: u32 = 1;
+pub const API_VERSION: u32 = 2;
 
 /// Cómo se pinta una primitiva: lo que la GPU tenía puesto al recibirla.
 #[repr(C)]
@@ -25,6 +25,8 @@ pub struct Mode {
     pub semi: i32,
     /// Textura sin modular por el color (0/1).
     pub raw: u32,
+    /// 2D con el panorámico puesto (0/1): se estrecha a 3/4 para que, estirada la imagen a 16:9, guarde su proporción.
+    pub hud: u32,
 }
 
 /// Un vértice de la consola: posición (ya con el desplazamiento), color 0x00BBGGRR y coordenadas de textura.
@@ -49,6 +51,8 @@ pub struct Show {
     pub rgb24: u32,
     pub enabled: u32,
     pub vram: u32,
+    /// Panorámico: la imagen se estira a 16:9.
+    pub wide: u32,
 }
 
 /// Lo que moh.exe le da a la DLL al abrirla.

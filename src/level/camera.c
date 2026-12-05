@@ -297,6 +297,13 @@ void Camera_Init(Obj *obj) {
 #else
     setVec3(&b, 0x2000000, 0xC00000, 0);
 #endif
+#ifdef PORT
+    /* Panorámico (port/crates/moh/src/gfx.rs): el GTE estrecha la X de lo que proyecta a 3/4, así que la ventana de
+       proyección es 4/3 más ancha para que el recorte deje pasar lo que ahora cabe a los lados. */
+    if (port_widescreen()) {
+        b.x = b.x / 3 * 4;
+    }
+#endif
     cam->view->up = a;
     cam->view->ext = b;
     cam->view->dist = g_DrawCtx.projDist << 16;

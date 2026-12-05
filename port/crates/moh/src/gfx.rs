@@ -36,6 +36,8 @@ pub struct Mode {
     pub semi: Option<u32>,
     /// Textura sin modular por el color.
     pub raw: bool,
+    /// 2D con el panorámico puesto.
+    pub hud: bool,
 }
 
 impl Mode {
@@ -51,6 +53,7 @@ impl Mode {
             win: self.win,
             semi: self.semi.map_or(-1, |a| a as i32),
             raw: self.raw as u32,
+            hud: self.hud as u32,
         }
     }
 }
@@ -76,6 +79,7 @@ impl Show {
             rgb24: self.rgb24 as u32,
             enabled: self.enabled as u32,
             vram: self.vram as u32,
+            wide: wide() as u32,
         }
     }
 }
@@ -379,4 +383,39 @@ pub fn vertex_pos(word: u32) -> (f32, f32) {
         Some((x, y)) if (x - sx(word & 0xFFFF)).abs() < 1.0 && (y - sx(word >> 16)).abs() < 1.0 => (x, y),
         _ => (sx(word & 0xFFFF), sx(word >> 16)),
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Panorámico (MOH_WIDE=1), solo en los niveles (LEVEL y LEVEL2P); la shell y los vídeos siguen en 4:3.
+//
+// Cambia lo que ve el juego, así que va en las grabaciones (replay.rs) y vale también con la ventana por software
+// (que lo enseña estrecho): el GTE pone la X de lo que proyecta a 3/4 de la distancia al centro, la cámara ensancha
+// su volumen de visión 4/3 (src/level/camera.c) y el recorte del juego deja pasar lo que ahora cabe a los lados. La
+// ventana estira la imagen a 16:9, que devuelve a lo proyectado su proporción, y lo que se pinta en 2D (lo que cuelga
+// de la entrada 0 de cada vista en la tabla de ordenación: marcador, textos, mira…) se estrecha en la DLL para que no
+// se deforme; los rellenos de todo el ancho (fundidos, destellos) no, para que sigan cubriendo la pantalla.
+
+static mut WIDE_ON: bool = false;
+
+/// El panorámico está puesto ahora (MOH_WIDE y un nivel cargado).
+pub fn wide() -> bool {
+    unsafe { WIDE_ON }
+}
+
+/// Se ha cargado el overlay `file`.
+pub fn on_overlay(file: &str) {
+    let cfg = std::env::var("MOH_WIDE").is_ok_and(|v| v != "0" && !v.is_empty());
+    let on = cfg && (file == "LEVEL.BIN" || file == "LEVEL2P.BIN");
+    unsafe {
+        if on != WIDE_ON {
+            crate::log!("panorámico: {}", if on { "sí" } else { "no" });
+        }
+        WIDE_ON = on;
+    }
+}
+
+/// Para el C del juego (src/level/camera.c).
+#[no_mangle]
+pub extern "C" fn port_widescreen() -> i32 {
+    wide() as i32
 }

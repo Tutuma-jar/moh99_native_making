@@ -95,6 +95,7 @@ pub unsafe extern "C" fn port_overlay_load(name: *const i8) -> i32 {
             debug_assert_eq!(o.end as usize - o.start as usize, o.initial.len());
             CURRENT = o.file;
             crate::debug::on_overlay(o.file);
+            crate::gfx::on_overlay(o.file);
             log!("overlay: {} cargado", o.file);
             0
         }

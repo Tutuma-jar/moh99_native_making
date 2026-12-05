@@ -34,7 +34,7 @@ use std::sync::OnceLock;
 const MAGIC: &[u8; 8] = b"MOHREP\0\0";
 const VERSION: u32 = 2;
 /// Variables de entorno que cambian lo que hace el juego y viajan con la grabación.
-const ENV: &[&str] = &["MOH_DEBUG", "MOH_AUTOWIN", "MOH_LEVEL"];
+const ENV: &[&str] = &["MOH_DEBUG", "MOH_AUTOWIN", "MOH_LEVEL", "MOH_WIDE"];
 
 extern "C" {
     static mut port_ov_main_start: u8;

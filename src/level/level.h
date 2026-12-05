@@ -782,6 +782,8 @@ typedef struct TraceHit {
 
 /* Dato imposible y fallo sin remedio: paran en el depurador */
 #ifdef PORT
+/* Panorámico del puerto nativo: 1 si está puesto (port/crates/moh/src/gfx.rs). */
+s32 port_widescreen(void);
 void port_assert_fail(const char *file, s32 line);
 #define ASSERT_FAIL() port_assert_fail(__FILE__, __LINE__)
 #define FATAL_STOP() port_assert_fail(__FILE__, __LINE__)
