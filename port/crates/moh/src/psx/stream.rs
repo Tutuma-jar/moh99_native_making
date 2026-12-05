@@ -301,5 +301,4 @@ pub extern "C" fn StFreeRing(addr: *mut u8) -> i32 {
 #[no_mangle]
 pub extern "C" fn StCdInterrupt() {}
 
-#[no_mangle]
-pub static mut StCdIntrFlag: i32 = 0;
+// `StCdIntrFlag`, que lee el C, lo pone moh.exe (build.rs, EXE_DATA).

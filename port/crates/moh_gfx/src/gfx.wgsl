@@ -18,6 +18,7 @@ struct VIn {
     @location(2) color: u32,
     @location(3) tex: u32,
     @location(4) win: u32,
+    @location(5) w: f32,
 };
 
 struct VOut {
@@ -32,7 +33,8 @@ struct VOut {
 fn vs_draw(i: VIn) -> VOut {
     var o: VOut;
     let n = i.pos / du.size * 2.0 - 1.0;
-    o.p = vec4<f32>(n.x, -n.y, 0.0, 1.0);
+    // Con w distinto de 1, la tarjeta interpola textura y color con corrección de perspectiva.
+    o.p = vec4<f32>(n.x * i.w, -n.y * i.w, 0.0, i.w);
     o.uv = i.uv;
     o.color = vec3<f32>(f32(i.color & 0xFFu), f32((i.color >> 8u) & 0xFFu), f32((i.color >> 16u) & 0xFFu));
     o.tex = i.tex;

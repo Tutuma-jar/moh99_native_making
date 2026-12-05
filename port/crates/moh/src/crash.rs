@@ -57,7 +57,7 @@ unsafe extern "system" fn handler(p: *const ExceptionPointers) -> i32 {
 }
 
 /// Lo de arriba de la pila, la cadena de EBP y los registros de un CONTEXT de x86: direcciones para
-/// `llvm-symbolizer --obj=moh.exe`. Sirve aunque la pila no se deje recorrer (un salto a 0, por ejemplo).
+/// `llvm-symbolizer --obj=moh.exe` (o moh_engine.dll). Sirve aunque la pila no se deje recorrer (un salto a 0, por ejemplo).
 #[allow(unused_variables)]
 unsafe fn dump_context(ctx: *const u8) {
     #[cfg(target_arch = "x86")]
@@ -76,11 +76,12 @@ unsafe fn dump_context(ctx: *const u8) {
         }
         crate::log!("retornos (ebp): {}", chain.join(" "));
         // Y lo que en la pila parece una dirección de retorno al código (heurístico).
-        let text = text_range();
+        let text = text_ranges();
+        let text = |v: &usize| text.iter().any(|r| r.contains(v));
         let below: Vec<String> = (1..=96usize)
             .rev()
             .map(|i| *((esp - i * 4) as *const usize))
-            .filter(|v| text.contains(v))
+            .filter(text)
             .map(|v| format!("{v:#x}"))
             .collect();
         crate::log!("código bajo esp (marcos recién dejados): {}", below.join(" "));
@@ -91,20 +92,28 @@ unsafe fn dump_context(ctx: *const u8) {
         crate::log!("{}", regs.join(" "));
         let cand: Vec<String> = (0..1024)
             .map(|i| *((esp + i * 4) as *const usize))
-            .filter(|v| text.contains(v))
+            .filter(text)
             .map(|v| format!("{v:#x}"))
             .collect();
         crate::log!("¿retornos? (pila): {}", cand.join(" "));
     }
 }
 
-/// El código del ejecutable (la sección .text, por las cabeceras PE).
-fn text_range() -> std::ops::Range<usize> {
+/// El código del juego (moh.exe) y el del motor (moh_engine.dll).
+fn text_ranges() -> [std::ops::Range<usize>; 2] {
     extern "C" {
         static __ImageBase: u8;
     }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleW(name: *const u16) -> usize;
+    }
+    unsafe { [text_range(GetModuleHandleW(std::ptr::null())), text_range(std::ptr::addr_of!(__ImageBase) as usize)] }
+}
+
+/// La sección .text de un módulo, por sus cabeceras PE.
+fn text_range(base: usize) -> std::ops::Range<usize> {
     unsafe {
-        let base = std::ptr::addr_of!(__ImageBase) as usize;
         let pe = base + *((base + 0x3C) as *const u32) as usize;
         let nsec = *((pe + 6) as *const u16) as usize;
         let opt = *((pe + 20) as *const u16) as usize;

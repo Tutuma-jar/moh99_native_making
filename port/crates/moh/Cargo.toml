@@ -6,9 +6,16 @@ description = "Medal of Honor (PS1) nativo: motor en Rust con el C decompilado d
 license = "CC0-1.0"
 build = "build.rs"
 
+# El motor es una DLL (moh_engine.dll); moh.exe, el juego, lo enlaza build.rs.
+[lib]
+name = "moh_engine"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
 [dependencies]
 minifb = "0.28"
 raw-window-handle = "0.6"
 
 [build-dependencies]
+cc = "1"
 serde_json = "1"

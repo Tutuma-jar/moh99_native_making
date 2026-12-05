@@ -18,21 +18,25 @@
 //! La huella se toma al principio de cada retrazado (lo que el juego ha hecho desde el anterior) y por regiones: los
 //! datos del SLUS, los de cada overlay, la RAM del juego (el montón), el scratchpad, la VRAM y la RAM de sonido.
 //!
-//! Las huellas solo se comparan si la grabación se hizo con este mismo ejecutable (la memoria guarda punteros, que
-//! cambian con cualquier cambio en el código). Con otro, la partida se repite igual (la entrada es la misma y, si lo
-//! que hace el juego no ha cambiado, hace lo mismo), pero sin comparar.
+//! Las huellas solo se comparan si la grabación se hizo con el mismo juego, moh.exe (la memoria guarda punteros, que
+//! cambian si cambia el C); el motor, moh_engine.dll, puede ser otro: así se ve si un cambio en Rust cambia lo que hace
+//! el juego. Con otro moh.exe, la partida se repite igual (la entrada es la misma y, si lo que hace el juego no ha
+//! cambiado, hace lo mismo), pero sin comparar, salvo con `MOH_REPLAY_COMPARE=1`.
 //!
-//! Formato (todo en little endian): `MOHREP\0\0`, versión (u32), huella del ejecutable (u64), nombres de las regiones (u32 cuántas; cada una, u8
+//! Formato (todo en little endian): `MOHREP\0\0`, versión (u32), huella del juego (u64, `exe_hash`), nombres de las regiones (u32 cuántas; cada una, u8
 //! longitud y bytes), variables de entorno (u32 cuántas; cada una, u16 longitud y bytes de nombre y de valor), la
 //! tarjeta (u32 longitud y bytes) y, por cada retrazado, los botones (u32: puerto 1 abajo, puerto 2 arriba), u8 de
-//! banderas (bit 0: mando 2 conectado) y una huella u64 por región.
+//! banderas (bit 0: mando 2 conectado; bit 1: modo ratón, mouse.rs), lo que se ha movido el ratón (i32 x, i32 y; desde
+//! la versión 3) y una huella u64 por región.
 
 use std::io::{Read, Write};
 use std::ptr::addr_of_mut;
 use std::sync::OnceLock;
 
+use crate::mouse::Mouse;
+
 const MAGIC: &[u8; 8] = b"MOHREP\0\0";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 /// Variables de entorno que cambian lo que hace el juego y viajan con la grabación.
 const ENV: &[&str] = &["MOH_DEBUG", "MOH_AUTOWIN", "MOH_LEVEL", "MOH_WIDE"];
 
@@ -91,11 +95,47 @@ pub fn hash(data: &[u8]) -> u64 {
     h ^ (h >> 32)
 }
 
-/// Huella del propio ejecutable: las huellas de la memoria solo se pueden comparar con el mismo, porque la memoria
-/// del juego guarda punteros (y valores sacados de ellos, como la comprobación de las cabeceras del montón), que
-/// cambian en cuanto cambia el código.
+/// Huella del juego: el código y los datos de moh.exe (sus secciones `.text`, `.rdata` y `.data`, sin las entradas de
+/// depuración, que cambian en cada enlace). Las huellas de la memoria solo se pueden comparar con el mismo juego,
+/// porque la memoria guarda punteros (y valores sacados de ellos, como la comprobación de las cabeceras del montón);
+/// moh.exe no lleva nada del motor (build.rs), así que un cambio en Rust no la cambia y las grabaciones se siguen
+/// comparando.
 fn exe_hash() -> u64 {
-    std::env::current_exe().ok().and_then(|p| std::fs::read(p).ok()).map_or(0, |d| hash(&d))
+    std::env::current_exe().ok().and_then(|p| std::fs::read(p).ok()).map_or(0, |d| game_hash(d).unwrap_or(0))
+}
+
+fn game_hash(mut d: Vec<u8>) -> Option<u64> {
+    let u16_at = |d: &[u8], o: usize| Some(u16::from_le_bytes(d.get(o..o + 2)?.try_into().ok()?) as usize);
+    let u32_at = |d: &[u8], o: usize| Some(u32::from_le_bytes(d.get(o..o + 4)?.try_into().ok()?) as usize);
+    let pe = u32_at(&d, 0x3C)?;
+    let (nsec, opt) = (u16_at(&d, pe + 6)?, u16_at(&d, pe + 20)?);
+    let o = pe + 24;
+    // El directorio de depuración (entrada 6 de los de datos, en PE32 desde +96).
+    let (dd_rva, dd_size) = (u32_at(&d, o + 96 + 6 * 8)?, u32_at(&d, o + 96 + 6 * 8 + 4)?);
+    let mut secs = Vec::new();
+    for i in 0..nsec {
+        let s = o + opt + i * 40;
+        let name = d.get(s..s + 8)?.to_vec();
+        secs.push((name, u32_at(&d, s + 12)?, u32_at(&d, s + 16)?, u32_at(&d, s + 20)?));
+    }
+    let to_off = |rva: usize| secs.iter().find(|s| (s.1..s.1 + s.2).contains(&rva)).map(|s| s.3 + rva - s.1);
+    if dd_size > 0 {
+        let off = to_off(dd_rva)?;
+        let mut zero = vec![(off, dd_size)];
+        for k in 0..dd_size / 28 {
+            zero.push((u32_at(&d, off + k * 28 + 24)?, u32_at(&d, off + k * 28 + 16)?));
+        }
+        for (a, n) in zero {
+            d.get_mut(a..a + n)?.fill(0);
+        }
+    }
+    let mut h = 0u64;
+    for (name, _, size, raw) in &secs {
+        if [&b".text"[..], b".rdata", b".data"].iter().any(|n| name.starts_with(n) && name[n.len()..].iter().all(|&c| c == 0)) {
+            h = (h ^ hash(d.get(*raw..raw + size)?)).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(17);
+        }
+    }
+    Some(h)
 }
 
 struct Recording {
@@ -104,8 +144,8 @@ struct Recording {
     regions: Vec<String>,
     env: Vec<(String, String)>,
     card: Vec<u8>,
-    /// (botones, banderas, huellas) de cada retrazado.
-    frames: Vec<(u32, u8, Vec<u64>)>,
+    /// (botones, banderas, ratón, huellas) de cada retrazado.
+    frames: Vec<(u32, u8, (i32, i32), Vec<u64>)>,
 }
 
 fn rd<const N: usize>(r: &mut impl Read) -> std::io::Result<[u8; N]> {
@@ -151,12 +191,14 @@ impl Recording {
         let n = u32::from_le_bytes(rd(r)?) as usize;
         let card = rd_bytes(r, n)?;
         let mut frames = Vec::new();
-        let size = 5 + 8 * regions.len();
+        let mouse = if v >= 3 { 8 } else { 0 };
+        let size = 5 + mouse + 8 * regions.len();
         while r.len() >= size {
             let b = u32::from_le_bytes(rd(r)?);
             let f = rd::<1>(r)?[0];
+            let m = if mouse > 0 { (i32::from_le_bytes(rd(r)?), i32::from_le_bytes(rd(r)?)) } else { (0, 0) };
             let h = (0..regions.len()).map(|_| rd(r).map(u64::from_le_bytes)).collect::<Result<_, _>>()?;
-            frames.push((b, f, h));
+            frames.push((b, f, m, h));
         }
         Ok(Recording { exe, regions, env, card, frames })
     }
@@ -237,7 +279,8 @@ pub fn init() {
                 );
                 card = Some(rec.card.clone());
                 let cont = std::env::var_os("MOH_REPLAY_CONTINUE").is_some();
-                let same_exe = rec.exe == exe_hash();
+                // MOH_REPLAY_COMPARE=1: compara aunque se grabara con otro ejecutable.
+                let same_exe = rec.exe == exe_hash() || std::env::var_os("MOH_REPLAY_COMPARE").is_some();
                 if !same_exe {
                     crate::log!("reproducción: grabada con otro ejecutable; se repite sin comparar huellas");
                 }
@@ -311,7 +354,7 @@ pub fn on_vsync(n: u32) {
     if !r.same_exe {
         return;
     }
-    let Some(want) = r.rec.frames.get(n as usize).map(|f| &f.2) else { return };
+    let Some(want) = r.rec.frames.get(n as usize).map(|f| &f.3) else { return };
     let names: Vec<&str> = regions().iter().map(|r| r.0).collect();
     let diff: Vec<&str> = r
         .map
@@ -334,15 +377,17 @@ pub fn on_vsync(n: u32) {
 
 /// Los botones de este retrazado (puerto 1 en los 16 bits bajos, puerto 2 en los altos, y si hay mando 2): los que
 /// da el jugador, o los de la grabación si se está repitiendo una.
-pub fn input(buttons: u32, pad2: bool) -> (u32, bool) {
+pub fn input(buttons: u32, pad2: bool, mouse: Mouse) -> (u32, bool, Mouse) {
     let s = state();
     let n = s.tick;
     match &mut s.mode {
-        Mode::Off | Mode::Hash => (buttons, pad2),
+        Mode::Off | Mode::Hash => (buttons, pad2, mouse),
         Mode::Record(f) => {
-            let mut e = Vec::with_capacity(5 + 8 * s.hashes.len());
+            let mut e = Vec::with_capacity(13 + 8 * s.hashes.len());
             e.extend_from_slice(&buttons.to_le_bytes());
-            e.push(pad2 as u8);
+            e.push(pad2 as u8 | (mouse.on as u8) << 1);
+            e.extend_from_slice(&mouse.dx.to_le_bytes());
+            e.extend_from_slice(&mouse.dy.to_le_bytes());
             for h in &s.hashes {
                 e.extend_from_slice(&h.to_le_bytes());
             }
@@ -350,10 +395,10 @@ pub fn input(buttons: u32, pad2: bool) -> (u32, bool) {
                 crate::log!("grabación: no se puede escribir: {err}");
                 s.mode = Mode::Off;
             }
-            (buttons, pad2)
+            (buttons, pad2, mouse)
         }
         Mode::Replay(r) => match r.rec.frames.get(n as usize) {
-            Some(&(b, f, _)) => (b, f & 1 != 0),
+            Some(&(b, f, (dx, dy), _)) => (b, f & 1 != 0, Mouse { on: f & 2 != 0, dx, dy }),
             None => {
                 let total = r.rec.frames.len();
                 match r.first_diff {
@@ -369,7 +414,7 @@ pub fn input(buttons: u32, pad2: bool) -> (u32, bool) {
                     std::process::exit(code);
                 }
                 s.mode = Mode::Off;
-                (buttons, pad2)
+                (buttons, pad2, mouse)
             }
         },
     }

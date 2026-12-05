@@ -8,24 +8,19 @@
 use crate::log;
 use std::ptr::{addr_of, addr_of_mut};
 
-/// Lo que en la consola era la RAM libre detrás del `.bss` del SLUS: el heap del juego (`InitHeap`). Va en el
-/// ejecutable para que quede por debajo de 16 MB (include/gpu.h, addPrim). El original tenía 1 226 768 bytes; aquí
-/// sobra sitio.
+/// Lo que en la consola era la RAM libre detrás del `.bss` del SLUS: el heap del juego (`InitHeap`). Lo pone moh.exe
+/// (build.rs, EXE_DATA), por debajo de 16 MB (include/gpu.h, addPrim) y siempre en la misma dirección.
 const RAM_SIZE: usize = 4 << 20;
-#[repr(C, align(16))]
-struct Ram([u8; RAM_SIZE]);
-static mut PORT_RAM: Ram = Ram([0; RAM_SIZE]);
 
 /// La RAM del juego (replay.rs la resume en la huella del estado).
 pub fn ram() -> &'static [u8] {
-    unsafe { &(*addr_of!(PORT_RAM)).0 }
+    unsafe { &*addr_of!(port_ram) }
 }
 
-/// El scratchpad (1 KB de RAM rápida en 0x1F800000): src/level/level.h, SCRATCHPAD().
-#[no_mangle]
-pub static mut g_PortScratchpad: [u8; 0x400] = [0; 0x400];
-
 extern "C" {
+    static mut port_ram: [u8; RAM_SIZE];
+    /// El scratchpad (1 KB de RAM rápida en 0x1F800000): src/level/level.h, SCRATCHPAD(). También de moh.exe.
+    pub static mut g_PortScratchpad: [u8; 0x400];
     static mut g_CrtHeapAddr: *mut u8;
     static mut g_CrtHeapSize: u32;
     static mut port_ov_shell_start: u8;
@@ -56,7 +51,7 @@ pub fn current() -> &'static str {
 pub fn init() {
     unsafe {
         // Lo que hacía el crt0 (`__start`): la base y el tamaño del heap.
-        let ram = addr_of_mut!(PORT_RAM) as *mut u8;
+        let ram = addr_of_mut!(port_ram) as *mut u8;
         g_CrtHeapAddr = ram;
         g_CrtHeapSize = RAM_SIZE as u32;
         let table = [
@@ -96,6 +91,7 @@ pub unsafe extern "C" fn port_overlay_load(name: *const i8) -> i32 {
             CURRENT = o.file;
             crate::debug::on_overlay(o.file);
             crate::gfx::on_overlay(o.file);
+            crate::mouse::on_overlay(o.file);
             log!("overlay: {} cargado", o.file);
             0
         }

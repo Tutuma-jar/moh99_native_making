@@ -392,7 +392,7 @@ impl Gte {
         // La posición con sus 16 bits de fracción, para el renderizador por GPU (no cambia nada de lo que ve el juego).
         let (sx, sy) = self.sxy[2];
         if sx as i64 == x && sy as i64 == y {
-            crate::gfx::note_sxy(pack(sx, sy), fx as f64 / 65536.0, fy as f64 / 65536.0);
+            crate::gfx::note_sxy(pack(sx, sy), fx as f64 / 65536.0, fy as f64 / 65536.0, z_unshifted as f64 / 4096.0);
         }
         if last {
             let m0 = div * self.dqa as i64 + self.dqb as i64;

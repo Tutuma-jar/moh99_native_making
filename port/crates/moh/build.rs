@@ -1,4 +1,5 @@
-//! Compila el C del juego (src/) y sus datos (port/gen/asm, de splat) para i686 y los enlaza dentro de moh.exe.
+//! Compila el C del juego (src/) y sus datos (port/gen/asm, de splat) para i686 y los enlaza en moh.exe; el motor
+//! (este crate) es moh_engine.dll.
 //!
 //! Pasos:
 //! 0. port/tools/prepare_data.py (con uv) saca los datos con splat de disc/extracted si faltan o están viejos.
@@ -13,6 +14,8 @@
 //!    llvm-objcopy (LEVEL y LEVEL2P comparten casi todos los nombres).
 //! 5. Lo que ningún objeto define y Rust tampoco exporta se genera como stub en Rust (`$OUT_DIR/stubs.rs`), que
 //!    avisa la primera vez que se llama.
+//! 6. moh.exe se enlaza aquí, con link.exe: solo el juego, que así no se mueve aunque cambie el motor.
+//! 7. Los símbolos de moh.exe, en su dirección, para que el motor los vea (cabs.o).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -164,6 +167,10 @@ fn main() {
     c_defs.extend(nm_symbols(&nm, &[libc_obj.clone()], true));
     let mut all_defs: BTreeSet<String> = c_defs.clone();
     all_defs.extend(data_defs.iter().map(|s| format!("_{s}")));
+    // Y lo que exporta el motor: moh.exe lo toma de moh_engine.dll, y link.exe no busca en una biblioteca de importación
+    // lo que una referencia débil ya da por resuelto (a 0).
+    let rust_defs = rust_exports(&manifest.join("src"));
+    all_defs.extend(rust_defs.iter().map(|s| format!("_{s}")));
 
     let mut data_objs: Vec<(usize, PathBuf)> = Vec::new();
     for (gi, path) in &data_files {
@@ -235,7 +242,7 @@ fn main() {
         });
     }
 
-    // 5. Stubs de lo que falta.
+    // 5. Stubs de lo que falta: las funciones, en Rust (avisan la primera vez); los datos, a cero en moh.exe.
     let mut objs: Vec<PathBuf> = jobs.iter().map(|j| j.2.clone()).collect();
     objs.extend(data_objs.iter().map(|d| d.1.clone()));
     objs.extend(marker_objs);
@@ -243,17 +250,21 @@ fn main() {
     let defined = nm_symbols(&nm, &objs, true);
     let undefined = nm_undefined(&nm, &objs);
     let called = called_symbols(&objdump, &objs);
-    let rust_defs = rust_exports(&manifest.join("src"));
     let mut stubs = String::from("// Generado por build.rs: lo que el C del juego usa y aún no existe.\n");
     let mut missing_funcs = Vec::new();
     let mut missing_data = Vec::new();
+    // Lo que moh.exe toma del motor (moh_engine.dll): las funciones de Rust que llama el C.
+    let mut imports = vec!["moh_engine_main".to_string()];
     for sym in undefined.difference(&defined) {
         let Some(bare) = sym.strip_prefix('_') else { continue };
-        if rust_defs.contains(bare) || is_crt(bare) {
+        if is_crt(bare) || EXE_DATA.iter().any(|d| d.0 == bare) {
             continue;
         }
-        if called.contains(sym) {
+        if rust_defs.contains(bare) {
+            imports.push(bare.to_string());
+        } else if called.contains(sym) {
             missing_funcs.push(bare.to_string());
+            imports.push(bare.to_string());
         } else {
             missing_data.push(bare.to_string());
         }
@@ -265,9 +276,6 @@ fn main() {
         )
         .unwrap();
     }
-    for d in &missing_data {
-        writeln!(stubs, "#[no_mangle] pub static mut {d}: [u32; 1024] = [0; 1024];").unwrap();
-    }
     writeln!(stubs, "pub const MISSING_FUNCS: usize = {};", missing_funcs.len()).unwrap();
     writeln!(stubs, "pub const MISSING_DATA: &[&str] = &{missing_data:?};").unwrap();
     std::fs::write(out.join("stubs.rs"), stubs).unwrap();
@@ -277,22 +285,149 @@ fn main() {
     )
     .unwrap();
 
-    // Enlace: los objetos van directos (no en una biblioteca) para que el enlazador no descarte ninguno.
-    for o in &objs {
-        println!("cargo:rustc-link-arg={}", o.display());
+    // 6. moh.exe: el juego solo (su C, su libc, sus datos, su RAM y su scratchpad), sin nada de Rust, para que todo lo
+    //    que el juego ve (sus datos, su código, su montón y su pila) esté siempre en las mismas direcciones mientras el
+    //    C no cambie: así una grabación hecha con un motor se compara huella a huella con la de otro (replay.rs). El
+    //    motor va en moh_engine.dll, que moh.exe carga al arrancar: el C llama a sus funciones por la tabla de
+    //    importación, y el motor ve los símbolos del C en su dirección fija (cabs.o, abajo).
+    let exe_dir = obj_root.join("exe");
+    std::fs::create_dir_all(&exe_dir).unwrap();
+    // La memoria del juego que antes ponía Rust, y los datos que nadie define.
+    let mut mem = String::from("# Generado por build.rs: la memoria del juego que no es de ningún objeto.\n.section .bss,\"bw\"\n");
+    for (name, size) in EXE_DATA.iter().map(|(n, s)| (n.to_string(), *s)).chain(missing_data.iter().map(|d| (d.clone(), 4096))) {
+        writeln!(mem, ".globl _{name}\n.p2align 4\n_{name}:\n.zero {size}").unwrap();
     }
-    // Todo por debajo de 16 MB: la tabla de ordenación guarda punteros de 24 bits (include/gpu.h, addPrim). También la
-    // pila, porque el juego pone primitivas en ella (Screen_ShowImage): Windows la pone justo encima de la imagen, así que
-    // imagen + 2 MB tiene que quedar por debajo de 16 MB (wgpu va aparte, en moh_gfx.dll, por eso).
-    // Sin enlace incremental: la dirección de cada función es la función (no un salto intermedio), que es donde
-    // graft.rs pone los suyos.
-    for a in ["/BASE:0x400000", "/FIXED", "/DYNAMICBASE:NO", "/LARGEADDRESSAWARE:NO", "/STACK:0x200000", "/INCREMENTAL:NO"] {
-        println!("cargo:rustc-link-arg-bins={a}");
-    }
-    // El mapa del enlazador (moh.map, junto a moh.exe): las direcciones de los símbolos, para port/tools/diff_dumps.py.
+    let mem_s = exe_dir.join("port_mem.s");
+    let mem_o = exe_dir.join("port_mem.o");
+    std::fs::write(&mem_s, mem).unwrap();
+    assemble(&clang, &mem_s, &mem_o);
+    // La entrada: la CRT de Windows llama a `main`, que le pasa el control al motor.
+    let entry_c = exe_dir.join("port_entry.c");
+    let entry_o = exe_dir.join("port_entry.o");
+    std::fs::write(
+        &entry_c,
+        "/* Generado por build.rs. */\nvoid moh_engine_main(void);\nint main(void) {\n    moh_engine_main();\n    return 0;\n}\n",
+    )
+    .unwrap();
+    let r = Command::new(&clang)
+        .args(["--target=i686-pc-windows-msvc", "-O2", "-c"])
+        .arg(&entry_c)
+        .arg("-o")
+        .arg(&entry_o)
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "clang falló con port_entry.c:\n{}", String::from_utf8_lossy(&r.stderr));
+    // La biblioteca de importación de moh_engine.dll, sin la DLL (aún no existe: Cargo la compila después).
+    let def = exe_dir.join("moh_engine.def");
+    imports.sort();
+    imports.dedup();
+    std::fs::write(&def, format!("LIBRARY moh_engine.dll\nEXPORTS\n{}\n", imports.join("\n"))).unwrap();
+    let imp_lib = exe_dir.join("moh_engine.lib");
+    let r = Command::new(llvm.join("llvm-dlltool.exe"))
+        .args(["-m", "i386", "-D", "moh_engine.dll", "-d"])
+        .arg(&def)
+        .arg("-l")
+        .arg(&imp_lib)
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "llvm-dlltool falló:\n{}", String::from_utf8_lossy(&r.stderr));
+
     let profile_dir = out.ancestors().find(|p| p.file_name().is_some_and(|n| n == "build")).and_then(Path::parent);
-    let map = profile_dir.unwrap_or(&out).join("moh.map");
-    println!("cargo:rustc-link-arg-bins=/MAP:{}", strip_unc(&map).display());
+    let profile_dir = strip_unc(profile_dir.expect("directorio del perfil (target/<triple>/<perfil>)"));
+    let exe = profile_dir.join("moh.exe");
+    let exe_map = profile_dir.join("moh.map");
+    let link = cc::windows_registry::find_tool("i686-pc-windows-msvc", "link.exe").expect("link.exe (Visual Studio)");
+    let mut cmd = link.to_command();
+    // Base fija y por debajo de 16 MB, con la pila justo detrás: la tabla de ordenación guarda punteros de 24 bits
+    // (include/gpu.h, addPrim) y el juego pone primitivas en la pila (Screen_ShowImage). Sin enlace incremental: la
+    // dirección de cada función es la función (no un salto intermedio), que es donde graft.rs pone los suyos. /Brepro:
+    // el mismo C da el mismo moh.exe, byte a byte (replay.rs compara la huella del ejecutable).
+    cmd.args(["/NOLOGO", "/BASE:0x400000", "/FIXED", "/DYNAMICBASE:NO", "/LARGEADDRESSAWARE:NO", "/STACK:0x200000"])
+        .args(["/INCREMENTAL:NO", "/SAFESEH:NO", "/SUBSYSTEM:CONSOLE", "/DEBUG", "/Brepro", "/OPT:NOREF", "/OPT:NOICF"])
+        .arg(format!("/OUT:{}", exe.display()))
+        .arg(format!("/MAP:{}", exe_map.display()));
+    // Los objetos, en un archivo de respuesta (son demasiados para la línea de órdenes de Windows).
+    let rsp = exe_dir.join("objs.rsp");
+    let quoted = |p: &Path| format!("\"{}\"
+", p.display());
+    let list: String = [&entry_o].into_iter().chain(&objs).chain([&mem_o, &imp_lib]).map(|p| quoted(p)).collect();
+    std::fs::write(&rsp, list).unwrap();
+    cmd.arg(format!("@{}", rsp.display()))
+        .args(["msvcrt.lib", "vcruntime.lib", "ucrt.lib", "legacy_stdio_definitions.lib", "kernel32.lib"]);
+    let r = cmd.output().expect("link.exe");
+    if !r.status.success() {
+        panic!("link.exe falló con moh.exe:\n{}{}", String::from_utf8_lossy(&r.stdout), String::from_utf8_lossy(&r.stderr));
+    }
+
+    // 7. Los símbolos del C para el motor: cada uno, absoluto, en su dirección en moh.exe (que no se mueve). Van en
+    //    cabs.o, que se enlaza con moh_engine.dll (y con las pruebas, que no los tocan). Hace falta lld-link
+    //    (.cargo/config.toml): link.exe calcula mal los saltos relativos a un símbolo absoluto.
+    let our_objs: BTreeSet<String> = objs
+        .iter()
+        .chain([&mem_o])
+        .map(|o| o.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    // `@feat.00 = 1`: sin manejadores de excepciones, compatible con /SAFESEH.
+    let mut cabs =
+        String::from("# Generado por build.rs: los símbolos de moh.exe, en su dirección.\n.globl @feat.00\n@feat.00 = 1\n");
+    let mut seen = BTreeSet::new();
+    for (name, addr, obj) in map_publics(&exe_map) {
+        if !our_objs.contains(&obj) || name.contains(['.', '@', '?', '$']) || !seen.insert(name.clone()) {
+            continue;
+        }
+        writeln!(cabs, ".globl {name}\n{name} = {addr:#x}").unwrap();
+    }
+    let cabs_s = exe_dir.join("cabs.s");
+    let cabs_o = exe_dir.join("cabs.o");
+    std::fs::write(&cabs_s, cabs).unwrap();
+    assemble(&clang, &cabs_s, &cabs_o);
+    println!("cargo:rustc-link-arg={}", cabs_o.display());
+    // moh_engine.dll también en una base fija: los saltos a los símbolos absolutos no se pueden reubicar.
+    for a in ["/BASE:0x10000000", "/FIXED", "/DYNAMICBASE:NO"] {
+        println!("cargo:rustc-link-arg-cdylib={a}");
+    }
+    println!("cargo:rustc-link-arg-cdylib=/MAP:{}", profile_dir.join("moh_engine.map").display());
+}
+
+/// La memoria del juego que pone moh.exe aunque la use el motor (nombre, bytes).
+const EXE_DATA: &[(&str, usize)] = &[
+    // El montón del juego (`InitHeap`): lo que en la consola era la RAM libre detrás del `.bss` del SLUS. El original
+    // tenía 1 226 768 bytes; aquí sobra sitio. overlay.rs.
+    ("port_ram", 4 << 20),
+    // El scratchpad (1 KB de RAM rápida en 0x1F800000): src/level/level.h, SCRATCHPAD().
+    ("g_PortScratchpad", 0x400),
+    // psx/stream.rs.
+    ("StCdIntrFlag", 4),
+];
+
+/// Los símbolos públicos de un mapa de link.exe: (nombre, dirección, objeto).
+fn map_publics(map: &Path) -> Vec<(String, u32, String)> {
+    let text = std::fs::read_to_string(map).expect("moh.map");
+    let mut out = Vec::new();
+    let mut in_publics = false;
+    for l in text.lines() {
+        if l.contains("Publics by Value") {
+            in_publics = true;
+            continue;
+        }
+        if l.trim_start().starts_with("entry point at") || l.contains("Static symbols") {
+            in_publics = false;
+        }
+        if !in_publics {
+            continue;
+        }
+        // ` 0001:0004b730       _CdMakePath                0044c730 f   main_text2.o`
+        let f: Vec<&str> = l.split_whitespace().collect();
+        if f.len() < 4 || !f[0].contains(':') {
+            continue;
+        }
+        let Ok(addr) = u32::from_str_radix(f[2], 16) else { continue };
+        if addr == 0 {
+            continue;
+        }
+        out.push((f[1].to_string(), addr, f.last().unwrap().to_string()));
+    }
+    out
 }
 
 /// Saca con splat los datos del juego a port/gen/asm (port/tools/prepare_data.py, con uv). El script no hace nada si

@@ -197,9 +197,11 @@ pub fn init(window: &impl raw_window_handle::HasWindowHandle) {
             present: std::mem::transmute(p[9]),
             capture: std::mem::transmute(p[10]),
         });
-        PX = Box::into_raw(vec![Px { key: 0, gen: 0, x: 0.0, y: 0.0 }; PX_SIZE].into_boxed_slice()) as *mut [Px; PX_SIZE];
+        PX = Box::into_raw(vec![Px { key: 0, gen: 0, x: 0.0, y: 0.0, w: 0.0 }; PX_SIZE].into_boxed_slice()) as *mut [Px; PX_SIZE];
         // MOH_SUBPIXEL=0: los vértices en píxeles enteros, como en la consola (tiemblan al moverse).
         PX_ON = std::env::var("MOH_SUBPIXEL").map_or(true, |v| v != "0");
+        // MOH_PERSPECTIVE=1: texturas con corrección de perspectiva (la consola las interpola en línea recta).
+        PERSPECTIVE = PX_ON && std::env::var("MOH_PERSPECTIVE").is_ok_and(|v| v != "0" && !v.is_empty());
         SCALE = scale as usize;
     }
 }
@@ -319,6 +321,9 @@ struct Px {
     gen: u32,
     x: f32,
     y: f32,
+    /// Profundidad (Z en el espacio de la cámara); NaN si dos vértices de esta generación dieron el mismo SXY con
+    /// profundidades distintas (no se sabe cuál es: esos polígonos van sin corrección de perspectiva).
+    w: f32,
 }
 
 /// En el montón (solo con la DLL): un megabyte más en el ejecutable subiría la pila por encima de los 16 MB.
@@ -326,13 +331,15 @@ static mut PX: *mut [Px; PX_SIZE] = std::ptr::null_mut();
 /// Generación de la tabla: cambia al acabar cada `DrawOTag`; valen las entradas de esta y de la anterior.
 static mut PX_GEN: u32 = 2;
 static mut PX_ON: bool = false;
+static mut PERSPECTIVE: bool = false;
 
 fn px_hash(key: u32) -> usize {
     (key.wrapping_mul(0x9E37_79B1) >> 16) as usize & (PX_SIZE - 1)
 }
 
-/// El GTE ha proyectado un vértice en `key` (SXY: x en los 16 bits bajos, y en los altos), que de verdad cae en (x, y).
-pub fn note_sxy(key: u32, x: f64, y: f64) {
+/// El GTE ha proyectado un vértice en `key` (SXY: x en los 16 bits bajos, y en los altos), que de verdad cae en (x, y),
+/// a la profundidad `w`.
+pub fn note_sxy(key: u32, x: f64, y: f64, w: f64) {
     unsafe {
         if !PX_ON {
             return;
@@ -349,11 +356,16 @@ pub fn note_sxy(key: u32, x: f64, y: f64) {
                 break;
             }
         }
-        t[slot] = Px { key, gen, x: x as f32, y: y as f32 };
+        let mut w = w as f32;
+        let e = &t[slot];
+        if e.key == key && e.gen == gen && !(w > 0.0 && (e.w - w).abs() <= w * (1.0 / 64.0)) {
+            w = f32::NAN;
+        }
+        t[slot] = Px { key, gen, x: x as f32, y: y as f32, w };
     }
 }
 
-fn px_lookup(key: u32) -> Option<(f32, f32)> {
+fn px_lookup(key: u32) -> Option<(f32, f32, f32)> {
     unsafe {
         if !PX_ON {
             return None;
@@ -364,7 +376,7 @@ fn px_lookup(key: u32) -> Option<(f32, f32)> {
         for i in 0..PX_PROBE {
             let e = &t[(h + i) & (PX_SIZE - 1)];
             if e.key == key && e.gen + 1 >= gen {
-                return Some((e.x, e.y));
+                return Some((e.x, e.y, e.w));
             }
         }
         None
@@ -375,13 +387,16 @@ fn px_next_gen() {
     unsafe { PX_GEN += 1 };
 }
 
-/// Posición de un vértice de polígono: la exacta, si el GTE la apuntó, o la entera.
-pub fn vertex_pos(word: u32) -> (f32, f32) {
+/// Posición de un vértice de polígono: la exacta, si el GTE la apuntó, o la entera; y su profundidad (NaN si no se
+/// sabe o no hay corrección de perspectiva).
+pub fn vertex_pos(word: u32) -> (f32, f32, f32) {
     let sx = |v: u32| (((v << 21) as i32) >> 21) as f32;
     match px_lookup(word) {
         // La tabla guarda lo que salió del GTE (16 bits con signo); la GPU solo mira 11: si no coinciden, el entero.
-        Some((x, y)) if (x - sx(word & 0xFFFF)).abs() < 1.0 && (y - sx(word >> 16)).abs() < 1.0 => (x, y),
-        _ => (sx(word & 0xFFFF), sx(word >> 16)),
+        Some((x, y, w)) if (x - sx(word & 0xFFFF)).abs() < 1.0 && (y - sx(word >> 16)).abs() < 1.0 => {
+            (x, y, if unsafe { PERSPECTIVE } && w > 0.0 { w } else { f32::NAN })
+        }
+        _ => (sx(word & 0xFFFF), sx(word >> 16), f32::NAN),
     }
 }
 

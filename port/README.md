@@ -29,6 +29,10 @@ cargo build
 .\target\i686-pc-windows-msvc\debug\moh.exe
 ```
 
+`cargo build` deja tres archivos juntos: `moh.exe` (el juego: su C, sus datos y su memoria; lo enlaza build.rs),
+`moh_engine.dll` (el motor en Rust, que `moh.exe` carga al arrancar) y `moh_gfx.dll` (el renderizador por GPU). Se
+arranca `moh.exe`; `cargo run` no vale, porque el crate es la DLL.
+
 `moh.exe` escribe su registro en `moh.log`, junto al ejecutable. Lee el disco de la imagen `disc/*.bin` (MODE2/2352,
 la del README de la raíz); si está en otro sitio, pon la ruta del `.bin` en `MOH_DISC`.
 
@@ -36,19 +40,31 @@ La imagen la pinta la tarjeta gráfica (`moh_gfx.dll`, que `cargo build` deja ju
 resolución de la consola y con los vértices en posiciones de subpíxel, así que el escenario no tiembla al moverse.
 `MOH_SCALE=n` cambia la escala (de 1 a 8), `MOH_SUBPIXEL=0` deja los vértices en píxeles enteros, como en la consola,
 y `MOH_RENDER=soft` pinta la ventana por software, con la imagen de la consola tal cual (también si falta la DLL o no hay
-tarjeta que valga). Con cualquiera de ellos el juego hace lo mismo: una partida grabada con uno se repite con otro.
+tarjeta que valga). `MOH_PERSPECTIVE=1` pinta las texturas con corrección de perspectiva (la consola las interpola en
+línea recta y se tuercen en los suelos y paredes cercanos; necesita la precisión de subpíxel). Con cualquiera de ellos
+el juego hace lo mismo: una partida grabada con uno se repite con otro.
 
 `MOH_WIDE=1` juega las misiones en panorámico (16:9): se ve más a los lados y el marcador conserva sus proporciones,
 centrado en la zona 4:3. Los menús y los vídeos siguen en 4:3. Esto sí cambia lo que el juego ve (la cámara recorta
 menos), así que una grabación apunta si se hizo en panorámico y se repite igual.
 
-Teclas: flechas (cruceta), Intro (Start), Retroceso (Select), Z (✕), X (○), A (□), S (△), Q/W (L1/R1), 1/2 (L2/R2).
+`MOH_MOUSE=1` juega las misiones con ratón y teclado, como un shooter de PC; F2 lo enciende y apaga en marcha. El
+ratón gira la vista y la mira se queda en el centro (el juego la mueve por la pantalla y solo gira la vista al llegar al
+borde). Apuntando va a la mitad de velocidad, y con la mira telescópica a un sexto, para afinar; el cuerpo sigue
+clavado al apuntar, como en el juego. Teclas: W/S andar, A/D de lado, botón izquierdo disparar, derecho apuntar, Espacio
+saltar, C o Control agacharse, E o R usar y recargar, Q o la rueda cambiar de arma, Esc pausa (con el modo puesto, Esc
+no cierra). Las flechas, Intro y las demás teclas del mando siguen valiendo, y las teclas se pasan a los botones del
+esquema de control elegido en el juego, así que vale con cualquiera. En los menús y fuera de las misiones el ratón no
+hace nada y el cursor se ve. `MOH_MOUSE_SENS` multiplica la sensibilidad (1: 0,05° por cuenta) y `MOH_MOUSE_INVERT=1`
+invierte el eje vertical. Solo el jugador 1. Cambia lo que hace el juego, así que las grabaciones guardan el ratón.
+
+Teclas (sin el modo ratón): flechas (cruceta), Intro (Start), Retroceso (Select), Z (✕), X (○), A (□), S (△), Q/W (L1/R1), 1/2 (L2/R2).
 El segundo jugador (pantalla partida): I/J/K/L (cruceta), Y (Start), T (Select), N (✕), M (○), H (□), U (△), 7/8
 (L1/R1), 9/0 (L2/R2); su mando queda conectado al pulsar una de ellas. Los mandos de Windows (XInput) también valen: el
 primero es el del puerto 1 y el segundo el del puerto 2 (A ✕, B ○, X □, Y △, LB/RB L1/R1, gatillos L2/R2, el stick
 izquierdo hace de cruceta), y detrás de ellos los de Sony, DualShock 4 y DualSense, por cable o Bluetooth (sus
 botones; Options es Start y Share/Create, Select). F1 alterna entre la pantalla y la VRAM entera, F12 guarda una captura
-(`shot_<fotograma>.bmp`) y Escape cierra.
+(`shot_<fotograma>.bmp`) y Escape cierra (con el modo ratón en una misión, pausa).
 
 La tarjeta de memoria de la ranura 1 es `tarjeta1.mcr`, junto al ejecutable (u otra ruta en `MOH_CARD`): una imagen de
 128 KB con el formato de la tarjeta de verdad, la misma que usan los emuladores. Si no existe, la tarjeta está vacía y
@@ -63,13 +79,15 @@ a fotograma, vaya el PC rápido o lento (si va lento, el juego se ralentiza en v
 - `MOH_RECORD=partida.rec` graba los botones de cada retrazado, la tarjeta de memoria con la que se empieza, los
   ganchos de depuración (`MOH_DEBUG`, `MOH_AUTOWIN`, `MOH_LEVEL`) y, en cada retrazado, la huella de la memoria del
   juego (los datos del SLUS y de cada overlay, la RAM del juego, el scratchpad, la VRAM y la RAM de sonido).
-- `MOH_REPLAY=partida.rec` la repite (sin teclado ni mandos; la tarjeta, la de la grabación y solo en memoria) y
+- `MOH_REPLAY=partida.rec` la repite, también las grabadas antes del ratón (sin teclado ni mandos; la tarjeta, la de la grabación y solo en memoria) y
   compara la huella en cada retrazado. Al acabar sale con código 0 si todas coinciden y 3 si no; `moh.log` dice el
   primer retrazado distinto y en qué regiones, y deja su memoria en `volcado_<retrazado>/`. `MOH_REPLAY_CONTINUE=1`
   sigue con el teclado al acabar.
-- Las huellas solo se comparan con el mismo `moh.exe` que hizo la grabación (la grabación guarda su huella): la memoria
-  del juego guarda punteros, y valores sacados de ellos, que cambian con cualquier cambio en el código. Con otro
-  ejecutable la partida se repite igual, pero sin comparar (lo dice `moh.log`).
+- Las huellas solo se comparan con el mismo juego, `moh.exe`, que hizo la grabación (la grabación guarda la huella de
+  su código y sus datos): la memoria del juego guarda punteros, y valores sacados de ellos, que cambian si cambia el C.
+  El motor puede ser otro: `moh.exe` no lleva nada de Rust y no se mueve aunque el motor cambie, así que una grabación
+  sirve para ver si un cambio en Rust cambia lo que hace el juego. Con otro `moh.exe` la partida se repite igual, pero
+  sin comparar (lo dice `moh.log`), salvo con `MOH_REPLAY_COMPARE=1`.
 - `MOH_FAST=1` no espera al tiempo real (para repetir deprisa: unos 140 retrazados por segundo).
 - `MOH_DUMP=n` guarda la memoria del retrazado n en `volcado_n/` (la otra mitad de una comparación) y
   `tools/diff_dumps.py volcado_A volcado_B` dice qué símbolos cambian (con `moh.map`, que el enlace deja junto a
@@ -115,7 +133,8 @@ los datos de la unidad se quedan en C (Rust los usa como `extern`), para que la 
 - `MOH_AVLOG=1` apunta en `moh.log` cuándo llega cada fotograma de vídeo, con qué retraso suena su audio y cuándo se
   le da al juego.
 - Si se cae, `moh.log` dice dónde (con la pila, si se deja recorrer, y las direcciones de código que hay en ella: se
-  traducen con `llvm-symbolizer --obj=moh.exe <dirección>`).
+  traducen con `llvm-symbolizer --obj=moh.exe <dirección>`, o `--obj=moh_engine.dll` las del motor, desde
+  `0x10000000`).
 - `MOH_NOSOUND=1` arranca sin abrir la tarjeta de sonido, y `MOH_PCM=ruta` escribe además la mezcla de la SPU en ese
   fichero (PCM crudo, 44 100 Hz, estéreo, 16 bits), para comprobar el sonido sin oírlo.
 - Si el juego se queda colgado (5 s sin un retrazado), `moh.log` dice dónde estaba (`COLGADO`, con los registros).
@@ -146,13 +165,24 @@ port/tools/verify_matching.sh [ruta del clon]   # copia include/ y src/ de este 
   overlay un prefijo en sus símbolos (`level__…`; LEVEL y LEVEL2P comparten casi todos los nombres) y genera un stub
   en Rust para cada función del SDK que aún no está escrita (avisa la primera vez que se llama; la lista, en
   `$OUT_DIR/missing.txt`).
+- Juego y motor van por separado. build.rs enlaza `moh.exe` con link.exe: solo el C del juego, su libc, sus datos, su
+  RAM (el montón) y su scratchpad, y una entrada que le pasa el control al motor (`moh_engine_main`). Así, todo lo que
+  ve el juego (sus datos, su código, su montón y su pila, que Windows pone justo detrás de la imagen) está siempre en
+  las mismas direcciones mientras el C no cambie, y las huellas de una grabación valen con otro motor. El C llama al
+  motor por la tabla de importación de `moh_engine.dll` (build.rs hace la biblioteca de importación con llvm-dlltool,
+  antes de que exista la DLL); el motor ve los símbolos del C como absolutos, en su dirección en `moh.exe` (`cabs.o`,
+  sacado de `moh.map`), y por eso va en una base fija (`0x10000000`) y se enlaza con lld-link (`.cargo/config.toml`):
+  link.exe calcula mal los saltos relativos a un símbolo absoluto. XInput se carga al primer uso: importada sin más,
+  revienta al cargar una DLL enlazada con lld-link.
 - Los tres overlays viven a la vez en el ejecutable. Cada uno tiene sus datos en su propia sección; cargarlo
   (`LoadOverlayFile`) es devolverlos a como venían en el disco (`src/overlay.rs`).
-- Todo el ejecutable queda por debajo de 16 MB (`/FIXED /BASE:0x400000`) porque la tabla de ordenación de la GPU
-  guarda punteros de 24 bits. La pila también (2 MB, `/STACK`): el juego pone primitivas en ella. Windows la pone
-  justo encima de la imagen, así que no queda mucho sitio: lo que no tiene que ver el juego va en el montón o en
-  `moh_gfx.dll`, que se carga más arriba (`moh.log` avisa si la RAM del juego o la pila pasan de 16 MB). Por lo mismo, y
-  porque el juego guarda punteros en `u32`, de momento solo 32 bits.
+- `moh.exe` queda por debajo de 16 MB (`/FIXED /BASE:0x400000`) porque la tabla de ordenación de la GPU guarda
+  punteros de 24 bits. La pila también (2 MB, `/STACK`): el juego pone primitivas en ella. Windows la pone justo
+  encima de la imagen (`moh.log` avisa si la RAM del juego o la pila pasan de 16 MB). El motor no tiene ese límite.
+- Solo 32 bits: el C guarda punteros en `u32` y en sus estructuras (823 campos de puntero en 292 estructuras, que en
+  64 bits ocuparían 8 bytes y no cuadrarían con los datos del disco), y un proceso de 32 bits no carga una DLL de 64,
+  así que el motor tampoco puede pasar solo. Los 64 bits esperan a que el juego deje de depender de eso (más
+  subsistemas en Rust, o punteros de 32 bits en las estructuras del C).
 - `src/psx/`: el SDK en Rust, con los nombres y firmas de PSY-Q.
   - `cd.rs` (libds): sectores de la imagen del disco. La lectura se hace dentro de `DsRead` y el callback se llama antes
     de volver, porque el juego lo espera dando vueltas sobre una variable.
@@ -200,13 +230,22 @@ port/tools/verify_matching.sh [ruta del clon]   # copia include/ y src/ de este 
   de mezcla de la consola. Precisión de subpíxel: el GTE apunta la posición exacta de cada vértice que proyecta en una
   tabla que se busca por el valor entero de la primitiva (si dos vértices dan el mismo entero gana el último, con un
   error de menos de un píxel de la consola). Nada de esto vuelve al juego. Va en una DLL para que wgpu no agrande
-  `moh.exe` (arriba); la interfaz es `crates/moh_gfx/src/api.rs`.
+  `moh_engine.dll` (arriba); la interfaz es `crates/moh_gfx/src/api.rs`. Corrección de perspectiva: el GTE apunta
+  también la profundidad de cada vértice, y si la sabe de los tres de un triángulo, la tarjeta interpola textura y
+  color con ella (si dos vértices dan el mismo entero con profundidades distintas, ese triángulo va en línea recta).
 - Panorámico (`MOH_WIDE`, solo con LEVEL o LEVEL2P cargado): el GTE encoge la X proyectada a 3/4 alrededor del centro
   y `camera.c` (bajo `PORT`) ensancha 4/3 el recorte horizontal de la vista, así que cabe un tercio más de escena en los
   mismos 512 píxeles, que la ventana estira a 16:9. Lo plano (marcador, textos, mira) se encoge a 3/4 en la DLL para que
   no salga ancho: en la tabla de cada vista es lo que va tras la entrada 0 (el escenario va antes), más lo que no va en
   una tabla de vista y `DrawPrim`; los rellenos sin textura de todo el ancho (fundidos, separador de la pantalla
   partida) se quedan como están.
+- Ratón (`MOH_MOUSE`, `src/mouse.rs`): en cada retrazado el motor lee cuánto se ha movido el cursor y lo devuelve al
+  centro de la ventana, y pasa las teclas y los botones del ratón a los botones que el esquema de control del jugador 1
+  usa para cada acción (`g_CtlActMask` y `g_CtlDigital` del overlay cargado). `Player_Control`, en los dos
+  `player.c`, pregunta bajo `PORT` (`src/level/port_mouse.h`) si hay modo ratón; si lo hay, gira la vista con lo que
+  se ha movido en vez de con los ejes del mando y deja la mira en su sitio. Lo que se ha movido y si el modo está puesto
+  van en cada retrazado de la grabación (versión 3), y `MOH_INPUT` lo simula: `1700:mx=40/30` (40 cuentas a la derecha
+  en cada uno de 30 retrazados), `my=`, `lmb`, `rmb`, `kw`, `ka`, `ks`, `kd`.
 - `src/crash.rs`: el informe de caídas y el vigilante de cuelgues (arriba).
 - `src/sony.rs`: los mandos de Sony, que Windows no da por XInput: un hilo los busca y otro por mando lee sus
   informes HID.
@@ -219,13 +258,18 @@ port/tools/verify_matching.sh [ruta del clon]   # copia include/ y src/ de este 
 
 ## Estado
 
-Fase 5 empezada (alta resolución, panorámico y 64 bits). Hecho: el renderizador por GPU, a 4× y con precisión de
+Fase 5 (alta resolución y panorámico) cerrada. Los 64 bits quedan para cuando los subsistemas que guardan punteros
+estén reescritos en Rust (arriba). Hecho: el renderizador por GPU, a 4× y con precisión de
 subpíxel (comprobado con la shell, la sesión informativa y la misión 1; una grabación hecha con él se repite con la
 ventana por software con todas las huellas iguales). Los vídeos de 24 bits y lo que el juego pinta para usarlo de
 textura siguen a la resolución de la consola. También el panorámico (misión 1 y pantalla partida; una grabación en
 panorámico se repite con todas las huellas iguales). El marcador panorámico va encogido en el centro en vez de pegado a
-los bordes, y algún objeto plano que el juego pinta en la escena (la luna) sale ancho. Falta: texturas con corrección
-de perspectiva (como opción) y 64 bits.
+los bordes, y algún objeto plano que el juego pinta en la escena (la luna) sale ancho. Las texturas con corrección de
+perspectiva, como opción. Y las huellas estables entre compilaciones: el juego (`moh.exe`) y el motor
+(`moh_engine.dll`) van por separado, y una grabación hecha con un motor se compara con otro (comprobado con 160 KB
+más de código y datos en el motor: 2 199 retrazados de la misión 1, todas las huellas iguales). Y el modo ratón y
+teclado, como opción (comprobado en la misión 1: girar, andar, apuntar, disparar y de lado; una grabación con el ratón
+se repite con todas las huellas iguales). Sin probar aún con el ratón: la pantalla partida.
 
 Fase 4 (determinismo) acabada: el juego hace siempre lo mismo con la misma entrada; se graban y repiten partidas con
 la huella de la memoria en cada retrazado (comprobado con la intro y sus vídeos, la sesión informativa, la misión 1

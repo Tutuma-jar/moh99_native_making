@@ -1,3 +1,9 @@
 # El juego guarda punteros en u32 y en campos de 24 bits: de momento, solo 32 bits (ver port/README.md).
 [build]
 target = "i686-pc-windows-msvc"
+
+# lld-link y no link.exe: el motor (moh_engine.dll) ve los símbolos del juego como absolutos (build.rs, cabs.o), y
+# link.exe calcula mal los saltos relativos a ellos.
+[target.i686-pc-windows-msvc]
+linker = "rust-lld"
+rustflags = ["-C", "linker-flavor=lld-link"]

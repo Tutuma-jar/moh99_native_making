@@ -2,7 +2,7 @@
 //! `#[path]` (src/gfx.rs), así que los dos lados ven las mismas definiciones.
 
 /// Sube cuando cambia cualquier cosa de este archivo o de las funciones exportadas: moh.exe no carga una DLL de otra.
-pub const API_VERSION: u32 = 2;
+pub const API_VERSION: u32 = 3;
 
 /// Cómo se pinta una primitiva: lo que la GPU tenía puesto al recibirla.
 #[repr(C)]
@@ -29,7 +29,9 @@ pub struct Mode {
     pub hud: u32,
 }
 
-/// Un vértice de la consola: posición (ya con el desplazamiento), color 0x00BBGGRR y coordenadas de textura.
+/// Un vértice de la consola: posición (ya con el desplazamiento), color 0x00BBGGRR y coordenadas de textura. `w`, la
+/// profundidad con la que se interpola la textura (corrección de perspectiva); 1 en todos, interpolación lineal como
+/// en la consola.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct Vert {
@@ -38,6 +40,7 @@ pub struct Vert {
     pub color: u32,
     pub u: f32,
     pub v: f32,
+    pub w: f32,
 }
 
 /// Qué enseñar: la zona de pantalla (en píxeles de la VRAM de la consola), o la VRAM entera.

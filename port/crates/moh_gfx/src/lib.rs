@@ -39,6 +39,8 @@ struct V {
     tex: u32,
     /// Ventana de textura (E2): máscara x, y y desplazamiento x, y, de 5 bits cada uno.
     win: u32,
+    /// Profundidad para interpolar con corrección de perspectiva (1: en línea recta, como la consola).
+    w: f32,
 }
 
 const TEXTURED: u32 = 1 << 23;
@@ -303,7 +305,7 @@ impl Gfx {
             bind_group_layouts: &[Some(&draw_bgl)],
             immediate_size: 0,
         });
-        let attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Uint32, 3 => Uint32, 4 => Uint32];
+        let attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Uint32, 3 => Uint32, 4 => Uint32, 5 => Float32];
         use wgpu::{BlendFactor as F, BlendOperation as O};
         let blends = [
             None,
@@ -578,6 +580,7 @@ impl Gfx {
             color: p.color,
             tex: tex | flags,
             win: m.win,
+            w: p.w,
         };
         let build = |flags: u32| vs.iter().map(|p| mk(p, flags)).collect::<Vec<_>>();
         if m.semi < 0 {
@@ -597,7 +600,7 @@ impl Gfx {
     /// Un rectángulo de la consola (x, y, ancho, alto, en sus píxeles) como dos triángulos.
     #[allow(clippy::too_many_arguments)]
     fn quad(&mut self, m: &Mode, x: f32, y: f32, w: f32, h: f32, color: u32, uv: (f32, f32)) {
-        let p = |dx: f32, dy: f32| Vert { x: x + dx, y: y + dy, color, u: uv.0 + dx, v: uv.1 + dy };
+        let p = |dx: f32, dy: f32| Vert { x: x + dx, y: y + dy, color, u: uv.0 + dx, v: uv.1 + dy, w: 1.0 };
         let (a, b, c, d) = (p(0.0, 0.0), p(w, 0.0), p(0.0, h), p(w, h));
         self.tris(m, &[a, b, c, b, c, d]);
     }
@@ -613,6 +616,7 @@ impl Gfx {
             color: 0,
             tex: DIRECT,
             win: 0,
+            w: 1.0,
         };
         let (a, b, c, d) = (p(0, 0), p(w, 0), p(0, h), p(w, h));
         self.push(PIPE_OPAQUE, sc, &[a, b, c, b, c, d]);

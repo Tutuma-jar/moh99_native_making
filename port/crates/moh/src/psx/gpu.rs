@@ -403,7 +403,7 @@ impl Gpu {
                 let textured = op & 4 != 0;
                 let n = if op & 8 != 0 { 4 } else { 3 };
                 let mut vs = [Vtx::default(); 4];
-                let mut hv = [crate::gfx::Vert { x: 0.0, y: 0.0, color: 0, u: 0.0, v: 0.0 }; 4];
+                let mut hv = [crate::gfx::Vert { x: 0.0, y: 0.0, color: 0, u: 0.0, v: 0.0, w: 1.0 }; 4];
                 let mut k = 0;
                 let mut clut = 0;
                 for (vi, vx) in vs.iter_mut().enumerate().take(n) {
@@ -432,14 +432,19 @@ impl Gpu {
                             self.set_tpage(uv >> 16);
                         }
                     }
-                    let (px, py) = crate::gfx::vertex_pos(xy);
+                    let (px, py, pw) = crate::gfx::vertex_pos(xy);
                     hv[vi] = crate::gfx::Vert {
                         x: px + self.ox as f32,
                         y: py + self.oy as f32,
                         color: cw & 0xFF_FFFF,
                         u: vx.u as f32,
                         v: vx.v as f32,
+                        w: pw,
                     };
+                }
+                // Corrección de perspectiva solo si se sabe la profundidad de todos sus vértices.
+                if hv[..n].iter().any(|v| v.w.is_nan()) {
+                    hv.iter_mut().for_each(|v| v.w = 1.0);
                 }
                 let tex = textured.then_some(clut);
                 let semi = op & 2 != 0;
@@ -498,6 +503,7 @@ impl Gpu {
                         color: (c.r | (c.g << 8) | (c.b << 16)) as u32,
                         u: 0.0,
                         v: 0.0,
+                        w: 1.0,
                     };
                     for s in pts.windows(2) {
                         if (s[1].x - s[0].x).abs() <= 1023 && (s[1].y - s[0].y).abs() <= 511 {

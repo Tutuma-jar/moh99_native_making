@@ -2361,6 +2361,10 @@ static inline void PlayerPitchCenter(PlayerCtl *ctl) {
     }
 }
 
+#ifdef PORT
+#include "port_mouse.h"
+#endif
+
 /* Lee el mando y mueve y gira al jugador según el modo de control. */
 void Player_Control(Obj *obj, s32 pad) {
     s32 v;
@@ -2407,6 +2411,16 @@ void Player_Control(Obj *obj, s32 pad) {
         }
     }
     /* Modos 0 y 1: el stick mueve la mira por la pantalla y la vista solo gira cuando la mira llega al borde. */
+#ifdef PORT
+    {
+        s32 mdx, mdy;
+
+        if (port_mouse_look(pad, &mdx, &mdy)) {
+            Player_MouseLook(obj, ctl, cam, mdx, mdy);
+            return;
+        }
+    }
+#endif
     mode = ctl->ctlMode;
     if (mode < CMODE_AIM_SNIPER) {
         if (mode != ctl->ctlModePrev) {
