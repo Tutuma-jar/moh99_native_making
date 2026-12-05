@@ -1,0 +1,382 @@
+//! El renderizador por GPU, visto desde moh.exe: carga moh_gfx.dll (crates/moh_gfx, wgpu) y le pasa lo que pinta la
+//! GPU por software.
+//!
+//! La GPU por software (`psx::gpu`) sigue siendo la que manda: pinta la VRAM de 1024×512 que ve el juego (la huella de
+//! las grabaciones, `StoreImage`, las texturas). La DLL solo mira: cada primitiva que aquella pinta se pinta también
+//! allí, en una VRAM `MOH_SCALE` veces más grande, y la ventana enseña la zona de pantalla de esa. Nada de lo que hace
+//! vuelve al juego, así que una partida grabada se repite igual con un renderizador que con el otro.
+//!
+//! Aquí se queda lo que tiene que ir deprisa o que mira el juego: las filas de la VRAM que han cambiado (`mark_rows`,
+//! para que la DLL suba solo esas) y la precisión de subpíxel. El GTE apunta en una tabla la posición exacta de cada
+//! vértice que proyecta (`note_sxy`), y al dibujar se busca por el valor entero que llegó en la primitiva
+//! (`vertex_pos`). Si no está (un vértice que no salió del GTE), se usa el entero. Cuando dos vértices dan el mismo
+//! entero, gana el último: el error es de menos de un píxel de la consola, el mismo que sin la tabla.
+//!
+//! `MOH_RENDER=soft` usa la ventana por software (la VRAM tal cual, como en la fase 4) y `MOH_SCALE=n` (1-8, 4 por
+//! defecto) elige la escala. Si falta la DLL o no hay GPU que valga, también la ventana por software.
+
+#[path = "../../moh_gfx/src/api.rs"]
+#[allow(dead_code)]
+mod api;
+
+use crate::video::{VRAM, VRAM_H, VRAM_W};
+pub use api::Vert;
+use std::ptr::addr_of_mut;
+
+/// Cómo se pinta una primitiva: lo que la GPU tenía puesto al recibirla.
+#[derive(Clone, Copy)]
+pub struct Mode {
+    /// Área de dibujo, inclusiva.
+    pub area: (i32, i32, i32, i32),
+    /// CLUT, página (x, y) y profundidad (0 4 bits, 1 8, 2 15).
+    pub tex: Option<(u32, i32, i32, u32)>,
+    /// Palabra E2 (sin la orden).
+    pub win: u32,
+    /// Semitransparencia: el modo (0-3).
+    pub semi: Option<u32>,
+    /// Textura sin modular por el color.
+    pub raw: bool,
+}
+
+impl Mode {
+    fn api(&self) -> api::Mode {
+        let (clut, tpx, tpy, depth) = self.tex.unwrap_or_default();
+        api::Mode {
+            area: [self.area.0, self.area.1, self.area.2, self.area.3],
+            textured: self.tex.is_some() as u32,
+            clut,
+            tpx,
+            tpy,
+            depth,
+            win: self.win,
+            semi: self.semi.map_or(-1, |a| a as i32),
+            raw: self.raw as u32,
+        }
+    }
+}
+
+/// Qué enseñar: la zona de pantalla (en píxeles de la VRAM de la consola), o la VRAM entera.
+pub struct Show {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub rgb24: bool,
+    pub enabled: bool,
+    pub vram: bool,
+}
+
+impl Show {
+    fn api(&self) -> api::Show {
+        api::Show {
+            x: self.x,
+            y: self.y,
+            w: self.w,
+            h: self.h,
+            rgb24: self.rgb24 as u32,
+            enabled: self.enabled as u32,
+            vram: self.vram as u32,
+        }
+    }
+}
+
+/// Las funciones de la DLL.
+struct Dll {
+    triangles: unsafe extern "C" fn(*const api::Mode, *const Vert, usize),
+    rect: unsafe extern "C" fn(*const api::Mode, i32, i32, i32, i32, u32, i32, i32),
+    line: unsafe extern "C" fn(*const api::Mode, Vert, Vert),
+    fill: extern "C" fn(i32, i32, i32, i32, u32),
+    copy: extern "C" fn(i32, i32, i32, i32, i32, i32),
+    upload: extern "C" fn(i32, i32, i32, i32),
+    begin_draw: extern "C" fn(),
+    end_draw: extern "C" fn(),
+    present: unsafe extern "C" fn(*const api::Show, u32, u32),
+    capture: unsafe extern "C" fn(*const api::Show, *mut u32, usize, *mut u32, *mut u32) -> u32,
+}
+
+static mut DLL: Option<Dll> = None;
+/// La escala que ha puesto la DLL.
+static mut SCALE: usize = 1;
+
+fn dll() -> Option<&'static Dll> {
+    unsafe { (*addr_of_mut!(DLL)).as_ref() }
+}
+
+pub fn active() -> bool {
+    dll().is_some()
+}
+
+extern "system" {
+    fn LoadLibraryW(name: *const u16) -> isize;
+    fn GetProcAddress(module: isize, name: *const u8) -> *const ();
+}
+
+extern "C" fn dll_log(p: *const u8, n: usize) {
+    let s = unsafe { std::slice::from_raw_parts(p, n) };
+    crate::log!("{}", String::from_utf8_lossy(s));
+}
+
+/// Abre el renderizador sobre la ventana; si no puede, se queda la ventana por software.
+pub fn init(window: &impl raw_window_handle::HasWindowHandle) {
+    if std::env::var("MOH_RENDER").is_ok_and(|v| v.eq_ignore_ascii_case("soft")) {
+        crate::log!("gfx: MOH_RENDER=soft, la ventana la pinta la GPU por software");
+        return;
+    }
+    let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) else { return };
+    let path = dir.join("moh_gfx.dll");
+    let wide: Vec<u16> = path.as_os_str().to_string_lossy().encode_utf16().chain([0]).collect();
+    let module = unsafe { LoadLibraryW(wide.as_ptr()) };
+    if module == 0 {
+        crate::log!("gfx: no puedo cargar {}; la ventana la pinta la GPU por software", path.display());
+        return;
+    }
+    let sym = |name: &str| {
+        let c: Vec<u8> = name.bytes().chain([0]).collect();
+        let p = unsafe { GetProcAddress(module, c.as_ptr()) };
+        if p.is_null() {
+            crate::log!("gfx: a moh_gfx.dll le falta {name}");
+        }
+        p
+    };
+    let names = [
+        "gfx_init",
+        "gfx_triangles",
+        "gfx_rect",
+        "gfx_line",
+        "gfx_fill",
+        "gfx_copy",
+        "gfx_upload",
+        "gfx_begin_draw",
+        "gfx_end_draw",
+        "gfx_present",
+        "gfx_capture",
+    ];
+    let p: Vec<*const ()> = names.iter().map(|n| sym(n)).collect();
+    if p.iter().any(|p| p.is_null()) {
+        return;
+    }
+    let raw_window_handle::RawWindowHandle::Win32(h) = (match window.window_handle() {
+        Ok(h) => h.as_raw(),
+        Err(e) => {
+            crate::log!("gfx: la ventana no da su HWND ({e})");
+            return;
+        }
+    }) else {
+        return;
+    };
+    let scale = std::env::var("MOH_SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(4u32).clamp(1, 8);
+    let init = api::Init {
+        version: api::API_VERSION,
+        hwnd: h.hwnd.get(),
+        hinstance: h.hinstance.map_or(0, |i| i.get()),
+        scale,
+        vram: addr_of_mut!(VRAM) as *const u16,
+        dirty: addr_of_mut!(DIRTY) as *mut u64,
+        log: dll_log,
+    };
+    unsafe {
+        let gfx_init: unsafe extern "C" fn(*const api::Init) -> u32 = std::mem::transmute(p[0]);
+        let scale = gfx_init(&init);
+        if scale == 0 {
+            crate::log!("gfx: la ventana la pinta la GPU por software");
+            return;
+        }
+        *addr_of_mut!(DLL) = Some(Dll {
+            triangles: std::mem::transmute(p[1]),
+            rect: std::mem::transmute(p[2]),
+            line: std::mem::transmute(p[3]),
+            fill: std::mem::transmute(p[4]),
+            copy: std::mem::transmute(p[5]),
+            upload: std::mem::transmute(p[6]),
+            begin_draw: std::mem::transmute(p[7]),
+            end_draw: std::mem::transmute(p[8]),
+            present: std::mem::transmute(p[9]),
+            capture: std::mem::transmute(p[10]),
+        });
+        PX = Box::into_raw(vec![Px { key: 0, gen: 0, x: 0.0, y: 0.0 }; PX_SIZE].into_boxed_slice()) as *mut [Px; PX_SIZE];
+        // MOH_SUBPIXEL=0: los vértices en píxeles enteros, como en la consola (tiemblan al moverse).
+        PX_ON = std::env::var("MOH_SUBPIXEL").map_or(true, |v| v != "0");
+        SCALE = scale as usize;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Lo que llama la GPU por software (psx::gpu) después de pintar lo mismo en la VRAM.
+
+pub fn triangles(m: &Mode, vs: &[Vert]) {
+    if let Some(d) = dll() {
+        if !vs.is_empty() {
+            unsafe { (d.triangles)(&m.api(), vs.as_ptr(), vs.len()) };
+        }
+    }
+}
+
+/// Un rectángulo o sprite: (x, y) arriba a la izquierda, con su textura desde (u, v).
+pub fn rect(m: &Mode, x: i32, y: i32, w: i32, h: i32, color: u32, uv: (i32, i32)) {
+    if let Some(d) = dll() {
+        unsafe { (d.rect)(&m.api(), x, y, w, h, color, uv.0, uv.1) };
+    }
+}
+
+/// Una línea de un píxel de la consola de ancho.
+pub fn line(m: &Mode, a: Vert, b: Vert) {
+    if let Some(d) = dll() {
+        unsafe { (d.line)(&m.api(), a, b) };
+    }
+}
+
+/// Relleno (0x02, `ClearImage`, el fondo de `PutDrawEnv`).
+pub fn fill(x: i32, y: i32, w: i32, h: i32, color: u32) {
+    if let Some(d) = dll() {
+        (d.fill)(x, y, w, h, color);
+    }
+}
+
+/// `MoveImage`.
+pub fn copy(sx: i32, sy: i32, w: i32, h: i32, dx: i32, dy: i32) {
+    if let Some(d) = dll() {
+        (d.copy)(sx, sy, w, h, dx, dy);
+    }
+}
+
+/// Lo que se ha subido a la VRAM sin pintarlo (`LoadImage`, una orden 0xA0).
+pub fn upload(x: i32, y: i32, w: i32, h: i32) {
+    if let Some(d) = dll() {
+        (d.upload)(x, y, w, h);
+    }
+}
+
+/// Antes de `DrawOTag` y `DrawPrim`.
+pub fn begin_draw() {
+    if let Some(d) = dll() {
+        (d.begin_draw)();
+    }
+}
+
+/// Después de `DrawOTag` (`table`) o de `DrawPrim`. Con la tabla de ordenación acaba un fotograma del juego: los
+/// vértices que el GTE proyecte a partir de ahora son ya del siguiente.
+pub fn end_draw(table: bool) {
+    if let Some(d) = dll() {
+        (d.end_draw)();
+    }
+    if table {
+        px_next_gen();
+    }
+}
+
+/// Pinta la pantalla en la ventana (de `width`×`height`), con la proporción de la tele (4:3) y bandas negras.
+pub fn present(sh: &Show, width: usize, height: usize) {
+    if let Some(d) = dll() {
+        unsafe { (d.present)(&sh.api(), width as u32, height as u32) };
+    }
+}
+
+/// La pantalla a la resolución de la DLL, para las capturas (0RGB). `None` si no se puede (vídeo de 24 bits…).
+pub fn capture(sh: &Show) -> Option<(Vec<u32>, usize, usize)> {
+    let d = dll()?;
+    let mut buf = vec![0u32; VRAM_W * VRAM_H * unsafe { SCALE * SCALE }];
+    let (mut w, mut h) = (0u32, 0u32);
+    let ok = unsafe { (d.capture)(&sh.api(), buf.as_mut_ptr(), buf.len(), &mut w, &mut h) };
+    if ok == 0 {
+        return None;
+    }
+    buf.truncate((w * h) as usize);
+    Some((buf, w as usize, h as usize))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Las filas cambiadas y la precisión de subpíxel.
+
+/// Filas de la VRAM que la GPU por software ha cambiado desde la última subida (un bit por fila).
+static mut DIRTY: [u64; VRAM_H / 64] = [0; VRAM_H / 64];
+
+/// La GPU por software ha escrito en las filas `y0..=y1` (con la vuelta de la VRAM).
+pub fn mark_rows(y0: i32, y1: i32) {
+    let d = unsafe { &mut *addr_of_mut!(DIRTY) };
+    if y1 - y0 >= VRAM_H as i32 - 1 {
+        d.fill(!0);
+        return;
+    }
+    for y in y0..=y1 {
+        let y = (y as usize) & (VRAM_H - 1);
+        d[y / 64] |= 1 << (y % 64);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Precisión de subpíxel: la tabla de los vértices que ha proyectado el GTE.
+
+const PX_SIZE: usize = 1 << 16;
+const PX_PROBE: usize = 8;
+
+#[derive(Clone, Copy)]
+struct Px {
+    key: u32,
+    gen: u32,
+    x: f32,
+    y: f32,
+}
+
+/// En el montón (solo con la DLL): un megabyte más en el ejecutable subiría la pila por encima de los 16 MB.
+static mut PX: *mut [Px; PX_SIZE] = std::ptr::null_mut();
+/// Generación de la tabla: cambia al acabar cada `DrawOTag`; valen las entradas de esta y de la anterior.
+static mut PX_GEN: u32 = 2;
+static mut PX_ON: bool = false;
+
+fn px_hash(key: u32) -> usize {
+    (key.wrapping_mul(0x9E37_79B1) >> 16) as usize & (PX_SIZE - 1)
+}
+
+/// El GTE ha proyectado un vértice en `key` (SXY: x en los 16 bits bajos, y en los altos), que de verdad cae en (x, y).
+pub fn note_sxy(key: u32, x: f64, y: f64) {
+    unsafe {
+        if !PX_ON {
+            return;
+        }
+        let t = &mut *PX;
+        let gen = PX_GEN;
+        let h = px_hash(key);
+        let mut slot = h;
+        for i in 0..PX_PROBE {
+            let s = (h + i) & (PX_SIZE - 1);
+            let e = &t[s];
+            if e.key == key || e.gen + 1 < gen {
+                slot = s;
+                break;
+            }
+        }
+        t[slot] = Px { key, gen, x: x as f32, y: y as f32 };
+    }
+}
+
+fn px_lookup(key: u32) -> Option<(f32, f32)> {
+    unsafe {
+        if !PX_ON {
+            return None;
+        }
+        let t = &*PX;
+        let gen = PX_GEN;
+        let h = px_hash(key);
+        for i in 0..PX_PROBE {
+            let e = &t[(h + i) & (PX_SIZE - 1)];
+            if e.key == key && e.gen + 1 >= gen {
+                return Some((e.x, e.y));
+            }
+        }
+        None
+    }
+}
+
+fn px_next_gen() {
+    unsafe { PX_GEN += 1 };
+}
+
+/// Posición de un vértice de polígono: la exacta, si el GTE la apuntó, o la entera.
+pub fn vertex_pos(word: u32) -> (f32, f32) {
+    let sx = |v: u32| (((v << 21) as i32) >> 21) as f32;
+    match px_lookup(word) {
+        // La tabla guarda lo que salió del GTE (16 bits con signo); la GPU solo mira 11: si no coinciden, el entero.
+        Some((x, y)) if (x - sx(word & 0xFFFF)).abs() < 1.0 && (y - sx(word >> 16)).abs() < 1.0 => (x, y),
+        _ => (sx(word & 0xFFFF), sx(word >> 16)),
+    }
+}

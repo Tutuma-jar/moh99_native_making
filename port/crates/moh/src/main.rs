@@ -11,6 +11,7 @@ mod crash;
 mod debug;
 mod game;
 mod gamepad;
+mod gfx;
 mod graft;
 mod overlay;
 mod psx;

@@ -384,9 +384,14 @@ impl Gte {
         self.ir[3] = ir3 as i16;
         self.push_sz(z_unshifted >> 12);
         let div = self.divide();
-        let x = (div * self.ir[1] as i64 + self.ofx as i64) >> 16;
-        let y = (div * self.ir[2] as i64 + self.ofy as i64) >> 16;
+        let (fx, fy) = (div * self.ir[1] as i64 + self.ofx as i64, div * self.ir[2] as i64 + self.ofy as i64);
+        let (x, y) = (fx >> 16, fy >> 16);
         self.push_sxy(x, y);
+        // La posición con sus 16 bits de fracción, para el renderizador por GPU (no cambia nada de lo que ve el juego).
+        let (sx, sy) = self.sxy[2];
+        if sx as i64 == x && sy as i64 == y {
+            crate::gfx::note_sxy(pack(sx, sy), fx as f64 / 65536.0, fy as f64 / 65536.0);
+        }
         if last {
             let m0 = div * self.dqa as i64 + self.dqb as i64;
             self.set_mac0(m0);

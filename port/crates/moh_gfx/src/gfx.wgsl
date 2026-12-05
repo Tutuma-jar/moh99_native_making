@@ -1,0 +1,168 @@
+// Sombreadores de gfx.rs: las primitivas de la GPU de la consola sobre la VRAM grande, y la presentación.
+
+const TEXTURED: u32 = 0x800000u;
+const RAW: u32 = 0x1000000u;
+const DIRECT: u32 = 0x2000000u;
+
+struct DrawUni {
+    size: vec2<f32>,
+    pad: vec2<f32>,
+};
+
+@group(0) @binding(0) var<uniform> du: DrawUni;
+@group(0) @binding(1) var vram: texture_2d<u32>;
+
+struct VIn {
+    @location(0) pos: vec2<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) color: u32,
+    @location(3) tex: u32,
+    @location(4) win: u32,
+};
+
+struct VOut {
+    @builtin(position) p: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) color: vec3<f32>,
+    @location(2) @interpolate(flat) tex: u32,
+    @location(3) @interpolate(flat) win: u32,
+};
+
+@vertex
+fn vs_draw(i: VIn) -> VOut {
+    var o: VOut;
+    let n = i.pos / du.size * 2.0 - 1.0;
+    o.p = vec4<f32>(n.x, -n.y, 0.0, 1.0);
+    o.uv = i.uv;
+    o.color = vec3<f32>(f32(i.color & 0xFFu), f32((i.color >> 8u) & 0xFFu), f32((i.color >> 16u) & 0xFFu));
+    o.tex = i.tex;
+    o.win = i.win;
+    return o;
+}
+
+fn vram_at(x: u32, y: u32) -> u32 {
+    return textureLoad(vram, vec2<u32>(x & 1023u, y & 511u), 0).r;
+}
+
+fn rgb15(t: u32) -> vec3<f32> {
+    return vec3<f32>(f32(t & 31u), f32((t >> 5u) & 31u), f32((t >> 10u) & 31u));
+}
+
+fn alpha_for(tex: u32) -> f32 {
+    let abr = (tex >> 28u) & 3u;
+    if (abr == 0u) {
+        return 0.5;
+    }
+    if (abr == 3u) {
+        return 0.25;
+    }
+    return 1.0;
+}
+
+@fragment
+fn fs_draw(i: VOut) -> @location(0) vec4<f32> {
+    let a = alpha_for(i.tex);
+    if ((i.tex & DIRECT) != 0u) {
+        let t = vram_at(u32(max(i.uv.x, 0.0)), u32(max(i.uv.y, 0.0)));
+        return vec4<f32>(rgb15(t) / 31.0, 1.0);
+    }
+    if ((i.tex & TEXTURED) == 0u) {
+        return vec4<f32>(i.color / 255.0, a);
+    }
+    var u = u32(max(floor(i.uv.x), 0.0)) & 255u;
+    var v = u32(max(floor(i.uv.y), 0.0)) & 255u;
+    let mx = i.win & 31u;
+    let my = (i.win >> 5u) & 31u;
+    let ox = (i.win >> 10u) & 31u;
+    let oy = (i.win >> 15u) & 31u;
+    u = (u & ~(mx * 8u)) | ((ox & mx) * 8u);
+    v = (v & ~(my * 8u)) | ((oy & my) * 8u);
+    let tpx = ((i.tex >> 16u) & 15u) * 64u;
+    let tpy = ((i.tex >> 20u) & 1u) * 256u;
+    let depth = (i.tex >> 21u) & 3u;
+    let clut = i.tex & 0xFFFFu;
+    let cx = (clut & 63u) * 16u;
+    let cy = (clut >> 6u) & 511u;
+    var t: u32;
+    if (depth == 0u) {
+        let w = vram_at(tpx + u / 4u, tpy + v);
+        t = vram_at(cx + ((w >> ((u & 3u) * 4u)) & 15u), cy);
+    } else if (depth == 1u) {
+        let w = vram_at(tpx + u / 2u, tpy + v);
+        t = vram_at(cx + ((w >> ((u & 1u) * 8u)) & 255u), cy);
+    } else {
+        t = vram_at(tpx + u, tpy + v);
+    }
+    if (t == 0u) {
+        discard;
+    }
+    let pas = (i.tex >> 26u) & 3u;
+    let semi = (t & 0x8000u) != 0u;
+    if ((pas == 1u && semi) || (pas == 2u && !semi)) {
+        discard;
+    }
+    var c = rgb15(t);
+    if ((i.tex & RAW) == 0u) {
+        c = min(c * i.color / 128.0, vec3<f32>(31.0));
+    }
+    return vec4<f32>(c / 31.0, a);
+}
+
+// --- Presentación ---
+
+struct DispUni {
+    src: vec4<f32>,
+    mode: u32,
+    scale: f32,
+    pad: vec2<u32>,
+};
+
+@group(0) @binding(10) var<uniform> pu: DispUni;
+@group(0) @binding(11) var pvram: texture_2d<u32>;
+@group(0) @binding(12) var hires: texture_2d<f32>;
+@group(0) @binding(13) var samp: sampler;
+
+struct DOut {
+    @builtin(position) p: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_disp(@builtin(vertex_index) vi: u32) -> DOut {
+    var o: DOut;
+    let uv = vec2<f32>(f32((vi << 1u) & 2u), f32(vi & 2u));
+    o.p = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+    o.uv = uv;
+    return o;
+}
+
+fn pbyte(k: u32, row: u32) -> u32 {
+    let h = textureLoad(pvram, vec2<u32>((k / 2u) & 1023u, row & 511u), 0).r;
+    return (h >> ((k & 1u) * 8u)) & 0xFFu;
+}
+
+@fragment
+fn fs_disp(i: DOut) -> @location(0) vec4<f32> {
+    if (pu.mode == 3u) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    if (pu.mode == 2u) {
+        // 24 bits: 3 bytes por píxel sobre las palabras de 16 de la fila.
+        let x = u32(i.uv.x * pu.src.z);
+        let y = u32(pu.src.y) + u32(i.uv.y * pu.src.w);
+        let b = u32(pu.src.x) * 2u + x * 3u;
+        return vec4<f32>(f32(pbyte(b, y)), f32(pbyte(b + 1u, y)), f32(pbyte(b + 2u, y)), 255.0) / 255.0;
+    }
+    if (pu.mode == 1u) {
+        let x = u32(pu.src.x + i.uv.x * pu.src.z);
+        let y = u32(pu.src.y + i.uv.y * pu.src.w);
+        let t = textureLoad(pvram, vec2<u32>(x & 1023u, y & 511u), 0).r;
+        return vec4<f32>(rgb15(t) / 31.0, 1.0);
+    }
+    // La zona de pantalla de la VRAM grande, sin salirse de ella al filtrar.
+    let size = vec2<f32>(textureDimensions(hires));
+    let lo = (pu.src.xy * pu.scale + 0.5) / size;
+    let hi = ((pu.src.xy + pu.src.zw) * pu.scale - 0.5) / size;
+    let p = clamp((pu.src.xy + i.uv * pu.src.zw) * pu.scale / size, lo, hi);
+    return vec4<f32>(textureSampleLevel(hires, samp, p, 0.0).rgb, 1.0);
+}

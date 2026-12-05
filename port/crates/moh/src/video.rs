@@ -128,6 +128,7 @@ pub fn init() {
     )
     .expect("no puedo abrir la ventana");
     w.set_target_fps(0);
+    crate::gfx::init(&w);
     let state = State {
         window: w,
         buf: Vec::new(),
@@ -167,17 +168,69 @@ pub fn present() {
         }
         let vram = unsafe { &*std::ptr::addr_of!(VRAM) };
         let d = crate::psx::gpu::display();
-        let (bw, bh);
+        let shot = st.shots.contains(&(st.frame + 1)) || w.is_key_pressed(Key::F12, KeyRepeat::No);
+        let (mut bw, mut bh) = (0, 0);
+        if crate::gfx::active() {
+            // La GPU pinta la ventana; minifb solo atiende sus eventos.
+            let show = crate::gfx::Show {
+                x: d.x,
+                y: d.y,
+                w: d.w,
+                h: d.h,
+                rgb24: d.rgb24,
+                enabled: d.enabled,
+                vram: st.show_vram,
+            };
+            let (ww, wh) = w.get_size();
+            crate::gfx::present(&show, ww, wh);
+            w.update();
+            st.buf.clear();
+            if shot {
+                if let Some((buf, cw, ch)) = crate::gfx::capture(&show) {
+                    st.buf = buf;
+                    bw = cw;
+                    bh = ch;
+                }
+            }
+        }
+        if !crate::gfx::active() || (shot && st.buf.is_empty()) {
+            self::draw_soft(st, vram, &d, &mut bw, &mut bh);
+            if !crate::gfx::active() {
+                let _ = st.window.update_with_buffer(&st.buf, bw, bh);
+            }
+        }
+        st.frame += 1;
+        if shot {
+            if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+                let path = dir.join(format!("shot_{}.bmp", st.frame));
+                match save_bmp(&path, &st.buf, bw, bh) {
+                    Ok(()) => crate::log!("captura: {}", path.display()),
+                    Err(e) => crate::log!("captura: no puedo escribir {}: {e}", path.display()),
+                }
+            }
+        }
+        if st.exit_at == Some(st.frame) {
+            crate::log!("MOH_EXIT: fotograma {}", st.frame);
+            std::process::exit(0);
+        }
+        input(st);
+    });
+}
+
+/// La pantalla (o la VRAM entera) desde la VRAM de la consola, en `st.buf`.
+fn draw_soft(st: &mut State, vram: &[u16; VRAM_W * VRAM_H], d: &crate::psx::gpu::Display, bw: &mut usize, bh: &mut usize) {
+    {
         if st.show_vram {
-            bw = VRAM_W;
-            bh = VRAM_H;
-            st.buf.resize(bw * bh, 0);
+            *bw = VRAM_W;
+            *bh = VRAM_H;
+            st.buf.resize(VRAM_W * VRAM_H, 0);
             for (o, &p) in st.buf.iter_mut().zip(vram.iter()) {
                 *o = rgb(p);
             }
         } else {
-            bw = d.w.clamp(1, VRAM_W as i32) as usize;
-            bh = d.h.clamp(1, VRAM_H as i32) as usize;
+            *bw = d.w.clamp(1, VRAM_W as i32) as usize;
+            *bh = d.h.clamp(1, VRAM_H as i32) as usize;
+            let (bw, bh) = (*bw, *bh);
             st.buf.resize(bw * bh, 0);
             for y in 0..bh {
                 let row = ((d.y as usize + y) & (VRAM_H - 1)) * VRAM_W;
@@ -198,22 +251,13 @@ pub fn present() {
                 }
             }
         }
-        let _ = w.update_with_buffer(&st.buf, bw, bh);
-        st.frame += 1;
-        if st.shots.contains(&st.frame) || w.is_key_pressed(Key::F12, KeyRepeat::No) {
-            if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
-                let path = dir.join(format!("shot_{}.bmp", st.frame));
-                match save_bmp(&path, &st.buf, bw, bh) {
-                    Ok(()) => crate::log!("captura: {}", path.display()),
-                    Err(e) => crate::log!("captura: no puedo escribir {}: {e}", path.display()),
-                }
-            }
-        }
-        if st.exit_at == Some(st.frame) {
-            crate::log!("MOH_EXIT: fotograma {}", st.frame);
-            std::process::exit(0);
-        }
+    }
+}
 
+/// Pasa el teclado, los mandos y MOH_INPUT a los mandos de la consola.
+fn input(st: &mut State) {
+    {
+        let w = &st.window;
         let keys = [
             (Key::Up, btn::UP),
             (Key::Down, btn::DOWN),
@@ -287,5 +331,5 @@ pub fn present() {
         }
         let (b, pad2) = crate::replay::input(b, st.pad2 || st.gamepads[1]);
         crate::psx::pad::update(b as u16, pad2.then_some((b >> 16) as u16));
-    });
+    }
 }

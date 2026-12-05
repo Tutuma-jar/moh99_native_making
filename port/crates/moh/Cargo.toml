@@ -8,6 +8,7 @@ build = "build.rs"
 
 [dependencies]
 minifb = "0.28"
+raw-window-handle = "0.6"
 
 [build-dependencies]
 serde_json = "1"

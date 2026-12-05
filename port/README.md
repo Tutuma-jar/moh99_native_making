@@ -32,6 +32,12 @@ cargo build
 `moh.exe` escribe su registro en `moh.log`, junto al ejecutable. Lee el disco de la imagen `disc/*.bin` (MODE2/2352,
 la del README de la raíz); si está en otro sitio, pon la ruta del `.bin` en `MOH_DISC`.
 
+La imagen la pinta la tarjeta gráfica (`moh_gfx.dll`, que `cargo build` deja junto a `moh.exe`) a cuatro veces la
+resolución de la consola y con los vértices en posiciones de subpíxel, así que el escenario no tiembla al moverse.
+`MOH_SCALE=n` cambia la escala (de 1 a 8), `MOH_SUBPIXEL=0` deja los vértices en píxeles enteros, como en la consola,
+y `MOH_RENDER=soft` pinta la ventana por software, con la imagen de la consola tal cual (también si falta la DLL o no hay
+tarjeta que valga). Con cualquiera de ellos el juego hace lo mismo: una partida grabada con uno se repite con otro.
+
 Teclas: flechas (cruceta), Intro (Start), Retroceso (Select), Z (✕), X (○), A (□), S (△), Q/W (L1/R1), 1/2 (L2/R2).
 El segundo jugador (pantalla partida): I/J/K/L (cruceta), Y (Start), T (Select), N (✕), M (○), H (□), U (△), 7/8
 (L1/R1), 9/0 (L2/R2); su mando queda conectado al pulsar una de ellas. Los mandos de Windows (XInput) también valen: el
@@ -139,7 +145,9 @@ port/tools/verify_matching.sh [ruta del clon]   # copia include/ y src/ de este 
 - Los tres overlays viven a la vez en el ejecutable. Cada uno tiene sus datos en su propia sección; cargarlo
   (`LoadOverlayFile`) es devolverlos a como venían en el disco (`src/overlay.rs`).
 - Todo el ejecutable queda por debajo de 16 MB (`/FIXED /BASE:0x400000`) porque la tabla de ordenación de la GPU
-  guarda punteros de 24 bits. La pila también (2 MB, `/STACK`): el juego pone primitivas en ella. Por lo mismo, y
+  guarda punteros de 24 bits. La pila también (2 MB, `/STACK`): el juego pone primitivas en ella. Windows la pone
+  justo encima de la imagen, así que no queda mucho sitio: lo que no tiene que ver el juego va en el montón o en
+  `moh_gfx.dll`, que se carga más arriba (`moh.log` avisa si la RAM del juego o la pila pasan de 16 MB). Por lo mismo, y
   porque el juego guarda punteros en `u32`, de momento solo 32 bits.
 - `src/psx/`: el SDK en Rust, con los nombres y firmas de PSY-Q.
   - `cd.rs` (libds): sectores de la imagen del disco. La lectura se hace dentro de `DsRead` y el callback se llama antes
@@ -178,7 +186,17 @@ port/tools/verify_matching.sh [ruta del clon]   # copia include/ y src/ de este 
   reescritas (`replaced.txt`, arriba): `delayed_sound.rs`, con lo que usan del resto de LEVEL en `level.rs`.
 - `src/clock.rs`: el reloj del juego, en muestras de audio (1/44 100 s; un retrazado son 735), que marca el paso
   esperando al tiempo real. `src/replay.rs`: grabar, repetir, la huella y los volcados. `src/graft.rs`: los injertos.
-- `src/video.rs`: la ventana (minifb); enseña la zona de la VRAM que la GPU manda a la pantalla.
+- `src/video.rs`: la ventana (minifb) y la entrada. Con `MOH_RENDER=soft`, enseña la zona de la VRAM que la GPU manda
+  a la pantalla.
+- `crates/moh_gfx` (`moh_gfx.dll`) y `src/gfx.rs`, que la carga: el renderizador por GPU (wgpu). La GPU por software
+  sigue pintando la VRAM que ve el juego; cada primitiva que pinta (y cada copia, relleno o subida a la VRAM) se pinta
+  también en una VRAM `MOH_SCALE` veces más grande en la tarjeta gráfica, y la ventana enseña la zona de pantalla de
+  esa. Las texturas salen de una copia de la VRAM de la consola, puesta al día antes de cada `DrawOTag` con las filas
+  que han cambiado (así vale lo que el juego pinta para usarlo de textura); la semitransparencia, con los cuatro modos
+  de mezcla de la consola. Precisión de subpíxel: el GTE apunta la posición exacta de cada vértice que proyecta en una
+  tabla que se busca por el valor entero de la primitiva (si dos vértices dan el mismo entero gana el último, con un
+  error de menos de un píxel de la consola). Nada de esto vuelve al juego. Va en una DLL para que wgpu no agrande
+  `moh.exe` (arriba); la interfaz es `crates/moh_gfx/src/api.rs`.
 - `src/crash.rs`: el informe de caídas y el vigilante de cuelgues (arriba).
 - `src/sony.rs`: los mandos de Sony, que Windows no da por XInput: un hilo los busca y otro por mando lee sus
   informes HID.
@@ -190,6 +208,12 @@ port/tools/verify_matching.sh [ruta del clon]   # copia include/ y src/ de este 
   `port_ov_<grupo>_start` y `_end`, que es lo que resume la huella.
 
 ## Estado
+
+Fase 5 empezada (alta resolución, panorámico y 64 bits). Hecho: el renderizador por GPU, a 4× y con precisión de
+subpíxel (comprobado con la shell, la sesión informativa y la misión 1; una grabación hecha con él se repite con la
+ventana por software con todas las huellas iguales). Los vídeos de 24 bits y lo que el juego pinta para usarlo de
+textura siguen a la resolución de la consola. Falta: panorámico, texturas con corrección de perspectiva (como opción) y
+64 bits.
 
 Fase 4 (determinismo) acabada: el juego hace siempre lo mismo con la misma entrada; se graban y repiten partidas con
 la huella de la memoria en cada retrazado (comprobado con la intro y sus vídeos, la sesión informativa, la misión 1

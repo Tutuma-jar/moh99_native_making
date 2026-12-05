@@ -1,0 +1,16 @@
+[package]
+name = "moh_gfx"
+version = "0.1.0"
+edition = "2021"
+description = "Medal of Honor (PS1) nativo: el renderizador por GPU (wgpu), en su propia DLL"
+license = "CC0-1.0"
+
+# Una DLL aparte: así wgpu no agranda moh.exe, que tiene que caber (con la RAM del juego) por debajo de 16 MB.
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "1"
+raw-window-handle = "0.6"
+wgpu = "31"

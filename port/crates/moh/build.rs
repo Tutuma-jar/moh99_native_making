@@ -282,8 +282,8 @@ fn main() {
         println!("cargo:rustc-link-arg={}", o.display());
     }
     // Todo por debajo de 16 MB: la tabla de ordenación guarda punteros de 24 bits (include/gpu.h, addPrim). También la
-    // pila, porque el juego pone primitivas en ella (Screen_ShowImage): con 2 MB, Windows la deja por debajo de la
-    // imagen (0x400000); con más no cabe ahí y la pone encima del ejecutable, pasados los 16 MB.
+    // pila, porque el juego pone primitivas en ella (Screen_ShowImage): Windows la pone justo encima de la imagen, así que
+    // imagen + 2 MB tiene que quedar por debajo de 16 MB (wgpu va aparte, en moh_gfx.dll, por eso).
     // Sin enlace incremental: la dirección de cada función es la función (no un salto intermedio), que es donde
     // graft.rs pone los suyos.
     for a in ["/BASE:0x400000", "/FIXED", "/DYNAMICBASE:NO", "/LARGEADDRESSAWARE:NO", "/STACK:0x200000", "/INCREMENTAL:NO"] {

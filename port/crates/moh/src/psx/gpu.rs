@@ -235,6 +235,7 @@ impl Gpu {
         if x0 > x1 || y0 > y1 {
             return;
         }
+        crate::gfx::mark_rows(y0, y1);
         // Regla arriba-izquierda: un píxel justo en un lado solo es del triángulo si el lado es de arriba o de la
         // izquierda; así dos triángulos que comparten lado no lo pintan dos veces.
         let bias = |a: &Vtx, b: &Vtx| -> i64 {
@@ -286,6 +287,7 @@ impl Gpu {
             return;
         }
         let n = dx.abs().max(dy.abs());
+        crate::gfx::mark_rows(a.y.min(b.y).max(self.y1), a.y.max(b.y).min(self.y2));
         for i in 0..=n {
             let t = |p: i32, q: i32| if n == 0 { p } else { p + (q - p) * i / n };
             let (x, y) = (t(a.x, b.x), t(a.y, b.y));
@@ -300,6 +302,9 @@ impl Gpu {
     fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, col: (i32, i32, i32), tex: Option<(i32, i32, u32)>, semi: bool, raw: bool) {
         let (x0, x1) = (x.max(self.x1), (x + w - 1).min(self.x2));
         let (y0, y1) = (y.max(self.y1), (y + h - 1).min(self.y2));
+        if y0 <= y1 {
+            crate::gfx::mark_rows(y0, y1);
+        }
         for py in y0..=y1 {
             for px in x0..=x1 {
                 match tex {
@@ -388,12 +393,14 @@ impl Gpu {
                 let (x, y) = ((c[1] & 0x3F0) as i32, ((c[1] >> 16) & 0x1FF) as i32);
                 let (w, h) = ((((c[2] & 0x3FF) + 15) & !15) as i32, ((c[2] >> 16) & 0x1FF) as i32);
                 fill(x, y, w, h, rgb15(r, g, b));
+                crate::gfx::fill(x, y, w, h, c[0] & 0xFF_FFFF);
             }
             0x20..=0x3F => {
                 let gouraud = op & 0x10 != 0;
                 let textured = op & 4 != 0;
                 let n = if op & 8 != 0 { 4 } else { 3 };
                 let mut vs = [Vtx::default(); 4];
+                let mut hv = [crate::gfx::Vert { x: 0.0, y: 0.0, color: 0, u: 0.0, v: 0.0 }; 4];
                 let mut k = 0;
                 let mut clut = 0;
                 for (vi, vx) in vs.iter_mut().enumerate().take(n) {
@@ -422,6 +429,14 @@ impl Gpu {
                             self.set_tpage(uv >> 16);
                         }
                     }
+                    let (px, py) = crate::gfx::vertex_pos(xy);
+                    hv[vi] = crate::gfx::Vert {
+                        x: px + self.ox as f32,
+                        y: py + self.oy as f32,
+                        color: cw & 0xFF_FFFF,
+                        u: vx.u as f32,
+                        v: vx.v as f32,
+                    };
                 }
                 let tex = textured.then_some(clut);
                 let semi = op & 2 != 0;
@@ -429,6 +444,22 @@ impl Gpu {
                 self.triangle([vs[0], vs[1], vs[2]], gouraud, tex, semi, raw);
                 if n == 4 {
                     self.triangle([vs[1], vs[2], vs[3]], gouraud, tex, semi, raw);
+                }
+                if crate::gfx::active() {
+                    let m = self.hw_mode(tex, semi, raw);
+                    // Los mismos que descarta la GPU (más de 1023×511), con las posiciones enteras.
+                    let fits = |t: [usize; 3]| {
+                        let (xs, ys) = (t.map(|i| vs[i].x), t.map(|i| vs[i].y));
+                        let span = |a: [i32; 3]| a.iter().max().unwrap() - a.iter().min().unwrap();
+                        span(xs) <= 1023 && span(ys) <= 511
+                    };
+                    let mut out = Vec::with_capacity(6);
+                    for t in [[0, 1, 2], [1, 2, 3]].into_iter().take(n - 2) {
+                        if fits(t) {
+                            out.extend(t.map(|i| hv[i]));
+                        }
+                    }
+                    crate::gfx::triangles(&m, &out);
                 }
             }
             0x40..=0x5F => {
@@ -456,6 +487,22 @@ impl Gpu {
                 for s in pts.windows(2) {
                     self.line(s[0], s[1], gouraud, semi);
                 }
+                if crate::gfx::active() {
+                    let m = self.hw_mode(None, semi, false);
+                    let hv = |p: &Vtx, c: &Vtx| crate::gfx::Vert {
+                        x: p.x as f32,
+                        y: p.y as f32,
+                        color: (c.r | (c.g << 8) | (c.b << 16)) as u32,
+                        u: 0.0,
+                        v: 0.0,
+                    };
+                    for s in pts.windows(2) {
+                        if (s[1].x - s[0].x).abs() <= 1023 && (s[1].y - s[0].y).abs() <= 511 {
+                            let c1 = if gouraud { &s[1] } else { &s[0] };
+                            crate::gfx::line(&m, hv(&s[0], &s[0]), hv(&s[1], c1));
+                        }
+                    }
+                }
             }
             0x60..=0x7F => {
                 let textured = op & 4 != 0;
@@ -477,12 +524,19 @@ impl Gpu {
                     _ => (16, 16),
                 };
                 self.rect(x, y, w, h, col(c[0]), tex, op & 2 != 0, op & 1 != 0);
+                if crate::gfx::active() {
+                    // Los sprites usan la página de textura que haya puesta (E1).
+                    let m = self.hw_mode(tex.map(|t| t.2), op & 2 != 0, op & 1 != 0);
+                    let uv = tex.map_or((0, 0), |t| (t.0, t.1));
+                    crate::gfx::rect(&m, x, y, w, h, c[0] & 0xFF_FFFF, uv);
+                }
             }
             0x80..=0x9F => {
                 let (sx, sy) = ((c[1] & 0x3FF) as i32, ((c[1] >> 16) & 0x1FF) as i32);
                 let (dx, dy) = ((c[2] & 0x3FF) as i32, ((c[2] >> 16) & 0x1FF) as i32);
                 let (w, h) = ((c[3] & 0xFFFF) as i32, (c[3] >> 16) as i32);
                 move_image(sx, sy, w, h, dx, dy);
+                crate::gfx::copy(sx, sy, w, h, dx, dy);
             }
             0xE1 => self.set_tpage(c[0]),
             0xE2 => {
@@ -519,11 +573,24 @@ impl Gpu {
             h: (wh >> 16) as i16,
         };
         load_image(&r, src);
+        crate::gfx::upload(r.x as i32, r.y as i32, r.w as i32, r.h as i32);
+    }
+
+    /// Lo que el renderizador por GPU necesita saber de una primitiva.
+    fn hw_mode(&self, clut: Option<u32>, semi: bool, raw: bool) -> crate::gfx::Mode {
+        crate::gfx::Mode {
+            area: (self.x1, self.y1, self.x2, self.y2),
+            tex: clut.map(|c| (c, self.tpx, self.tpy, self.tdepth)),
+            win: self.twmx | (self.twmy << 5) | (self.twox << 10) | (self.twoy << 15),
+            semi: semi.then_some(self.abr),
+            raw,
+        }
     }
 }
 
 fn fill(x: i32, y: i32, w: i32, h: i32, c: u16) {
     let vr = vram();
+    crate::gfx::mark_rows(y, y + h - 1);
     for py in y..y + h {
         for px in x..x + w {
             vr[(py as usize & (VRAM_H - 1)) * VRAM_W + (px as usize & (VRAM_W - 1))] = c;
@@ -540,6 +607,7 @@ fn move_image(sx: i32, sy: i32, w: i32, h: i32, dx: i32, dy: i32) {
         }
     }
     let mut it = tmp.into_iter();
+    crate::gfx::mark_rows(dy, dy + h - 1);
     for y in 0..h {
         for x in 0..w {
             vr[((dy + y) as usize & (VRAM_H - 1)) * VRAM_W + ((dx + x) as usize & (VRAM_W - 1))] = it.next().unwrap();
@@ -549,6 +617,7 @@ fn move_image(sx: i32, sy: i32, w: i32, h: i32, dx: i32, dy: i32) {
 
 unsafe fn load_image(r: &Rect, src: *const u16) {
     let vr = vram();
+    crate::gfx::mark_rows(r.y as i32, r.y as i32 + r.h as i32 - 1);
     let mut s = src;
     for y in 0..r.h as i32 {
         for x in 0..r.w as i32 {
@@ -610,7 +679,9 @@ unsafe fn after_draw() {
 
 #[no_mangle]
 pub unsafe extern "C" fn LoadImage(r: *const Rect, p: *const u32) -> i32 {
-    load_image(&*r, p as *const u16);
+    let r = &*r;
+    load_image(r, p as *const u16);
+    crate::gfx::upload(r.x as i32, r.y as i32, r.w as i32, r.h as i32);
     0
 }
 
@@ -633,6 +704,7 @@ pub unsafe extern "C" fn StoreImage(r: *const Rect, p: *mut u32) -> i32 {
 pub unsafe extern "C" fn MoveImage(r: *const Rect, x: i32, y: i32) -> i32 {
     let r = &*r;
     move_image(r.x as i32, r.y as i32, r.w as i32, r.h as i32, x, y);
+    crate::gfx::copy(r.x as i32, r.y as i32, r.w as i32, r.h as i32, x, y);
     0
 }
 
@@ -640,6 +712,7 @@ pub unsafe extern "C" fn MoveImage(r: *const Rect, x: i32, y: i32) -> i32 {
 pub unsafe extern "C" fn ClearImage(r: *const Rect, red: u8, green: u8, blue: u8) -> i32 {
     let r = &*r;
     fill(r.x as i32, r.y as i32, r.w as i32, r.h as i32, rgb15(red as i32, green as i32, blue as i32));
+    crate::gfx::fill(r.x as i32, r.y as i32, r.w as i32, r.h as i32, red as u32 | (green as u32) << 8 | (blue as u32) << 16);
     0
 }
 
@@ -665,6 +738,7 @@ pub unsafe extern "C" fn ClearOTagR(ot: *mut u32, n: i32) -> *mut u32 {
 #[no_mangle]
 pub unsafe extern "C" fn DrawOTag(ot: *const u32) {
     let g = gpu();
+    crate::gfx::begin_draw();
     let mut p = ot;
     let mut guard = 0u32;
     loop {
@@ -684,6 +758,7 @@ pub unsafe extern "C" fn DrawOTag(ot: *const u32) {
             break;
         }
     }
+    crate::gfx::end_draw(true);
     after_draw();
 }
 
@@ -691,7 +766,9 @@ pub unsafe extern "C" fn DrawOTag(ot: *const u32) {
 #[no_mangle]
 pub unsafe extern "C" fn DrawPrim(p: *const u32) {
     let len = (*p >> 24) as usize;
+    crate::gfx::begin_draw();
     gpu().gp0_block(p.add(1), len);
+    crate::gfx::end_draw(false);
 }
 
 #[no_mangle]
@@ -764,6 +841,13 @@ pub unsafe extern "C" fn PutDrawEnv(env: *mut DrawEnv) -> *mut DrawEnv {
             e.clip.w as i32,
             e.clip.h as i32,
             rgb15(e.r0 as i32, e.g0 as i32, e.b0 as i32),
+        );
+        crate::gfx::fill(
+            e.clip.x as i32,
+            e.clip.y as i32,
+            e.clip.w as i32,
+            e.clip.h as i32,
+            e.r0 as u32 | (e.g0 as u32) << 8 | (e.b0 as u32) << 16,
         );
     }
     env
