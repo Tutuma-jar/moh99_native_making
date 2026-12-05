@@ -6,12 +6,16 @@
 #![allow(non_snake_case, non_upper_case_globals, clippy::missing_safety_doc)]
 
 mod audio;
+mod clock;
 mod crash;
 mod debug;
 mod game;
 mod gamepad;
+mod graft;
 mod overlay;
 mod psx;
+mod replay;
+mod sony;
 mod video;
 
 extern "C" {
@@ -21,13 +25,16 @@ extern "C" {
 
 fn main() {
     psx::log::init();
+    replay::init();
     crash::init();
     log!("moh: arranque ({} funciones del SDK aún son stubs)", psx::stubs::MISSING_FUNCS);
     if !psx::stubs::MISSING_DATA.is_empty() {
         log!("moh: datos que nadie define (a cero): {:?}", psx::stubs::MISSING_DATA);
     }
     overlay::init();
+    graft::init();
     video::init();
+    sony::init();
     audio::init();
     unsafe { psx_main() };
 }

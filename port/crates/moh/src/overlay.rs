@@ -16,6 +16,11 @@ const RAM_SIZE: usize = 4 << 20;
 struct Ram([u8; RAM_SIZE]);
 static mut PORT_RAM: Ram = Ram([0; RAM_SIZE]);
 
+/// La RAM del juego (replay.rs la resume en la huella del estado).
+pub fn ram() -> &'static [u8] {
+    unsafe { &(*addr_of!(PORT_RAM)).0 }
+}
+
 /// El scratchpad (1 KB de RAM rápida en 0x1F800000): src/level/level.h, SCRATCHPAD().
 #[no_mangle]
 pub static mut g_PortScratchpad: [u8; 0x400] = [0; 0x400];

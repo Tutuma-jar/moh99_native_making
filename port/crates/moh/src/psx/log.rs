@@ -1,15 +1,26 @@
-//! Registro: a la consola y a `moh.log`, junto al ejecutable.
+//! Registro: a la consola y a `moh.log`, junto al ejecutable (u otra ruta en `MOH_LOG`).
 
 use std::io::Write;
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 static FILE: Mutex<Option<std::fs::File>> = Mutex::new(None);
 
-pub fn init() {
-    let path = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("moh.log")));
-    if let Some(p) = path {
-        *FILE.lock().unwrap() = std::fs::File::create(p).ok();
+fn path() -> PathBuf {
+    if let Some(p) = std::env::var_os("MOH_LOG") {
+        return PathBuf::from(p);
     }
+    let exe = std::env::current_exe().unwrap_or_default();
+    exe.parent().map(|d| d.join("moh.log")).unwrap_or_else(|| "moh.log".into())
+}
+
+/// El directorio del registro (ahí van también los volcados de replay.rs).
+pub fn dir() -> PathBuf {
+    path().parent().map(|d| d.to_path_buf()).unwrap_or_default()
+}
+
+pub fn init() {
+    *FILE.lock().unwrap() = std::fs::File::create(path()).ok();
 }
 
 pub fn write(line: &str) {

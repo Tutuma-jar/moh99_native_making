@@ -2,7 +2,7 @@
 //!
 //! Teclas: flechas (cruceta), Intro (Start), Retroceso (Select), Z (✕), X (○), A (□), S (△), Q/W (L1/R1), 1/2
 //! (L2/R2). El segundo jugador: I/J/K/L (cruceta), Y (Start), T (Select), N (✕), M (○), H (□), U (△), 7/8 (L1/R1), 9/0
-//! (L2/R2); su mando se conecta al pulsar una de ellas. Los mandos de Windows, en `gamepad`. F1 alterna entre la pantalla y la VRAM entera (para depurar). F12 guarda una captura. Escape cierra.
+//! (L2/R2); su mando se conecta al pulsar una de ellas. Los mandos de Windows, en `gamepad` (XInput) y `sony` (DualShock 4 y DualSense). F1 alterna entre la pantalla y la VRAM entera (para depurar). F12 guarda una captura. Escape cierra.
 //!
 //! Para depurar sin mirar: `MOH_SCREENSHOT=n[,m…]` guarda la pantalla en los fotogramas n, m… (`shot_<n>.bmp`, junto
 //! al ejecutable), `MOH_EXIT=n` cierra en el fotograma n y `MOH_INPUT=300:down,330:cross+start/10` pulsa botones en
@@ -30,10 +30,12 @@ struct State {
     script: Vec<(u64, u64, u32)>,
     /// El mando del puerto 2 ya se ha conectado (con sus teclas, MOH_PAD2 o MOH_INPUT).
     pad2: bool,
-    /// Mandos de Windows conectados, y el fotograma en que se volverá a mirar los que no lo están (XInput tarda en
+    /// Mandos XInput conectados, y el fotograma en que se volverá a mirar los que no lo están (XInput tarda en
     /// responder por un mando que falta).
-    gamepads: [bool; 2],
+    xinput: [bool; 2],
     gamepad_probe: u64,
+    /// Hay mando de Windows en el puerto 1 / 2.
+    gamepads: [bool; 2],
 }
 
 fn button(name: &str) -> Option<u16> {
@@ -135,8 +137,9 @@ pub fn init() {
         exit_at: env_frames("MOH_EXIT").first().copied(),
         script: input_script(),
         pad2: std::env::var_os("MOH_PAD2").is_some(),
-        gamepads: [false; 2],
+        xinput: [false; 2],
         gamepad_probe: 0,
+        gamepads: [false; 2],
     };
     WINDOW.with(|cell| *cell.borrow_mut() = Some(state));
 }
@@ -264,18 +267,25 @@ pub fn present() {
         if probe {
             st.gamepad_probe = st.frame + 60;
         }
+        // Puerto 1 y 2: los mandos XInput conectados y, detrás, los de Sony (sony.rs).
+        let mut pads = Vec::new();
         for i in 0..2 {
-            if st.gamepads[i] || probe {
+            if st.xinput[i] || probe {
                 let pad = crate::gamepad::read(i as u32);
-                st.gamepads[i] = pad.is_some();
-                b |= (pad.unwrap_or(0) as u32) << (16 * i);
+                st.xinput[i] = pad.is_some();
+                pads.extend(pad);
             }
         }
+        pads.extend(crate::sony::read());
+        for (i, pad) in pads.iter().take(2).enumerate() {
+            b |= (*pad as u32) << (16 * i);
+        }
+        st.gamepads = [!pads.is_empty(), pads.len() > 1];
         if b >> 16 != 0 && !st.pad2 {
             crate::log!("mando 2 conectado");
             st.pad2 = true;
         }
-        let p2 = (st.pad2 || st.gamepads[1]).then_some((b >> 16) as u16);
-        crate::psx::pad::update(b as u16, p2);
+        let (b, pad2) = crate::replay::input(b, st.pad2 || st.gamepads[1]);
+        crate::psx::pad::update(b as u16, pad2.then_some((b >> 16) as u16));
     });
 }

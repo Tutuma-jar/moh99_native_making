@@ -4,7 +4,8 @@
 //! 0. port/tools/prepare_data.py (con uv) saca los datos con splat de disc/extracted si faltan o están viejos.
 //! 1. Las unidades `game` de config/units.json: de los overlays (SHELL, LEVEL, LEVEL2P) todas menos las bibliotecas
 //!    (`game_*` de SHELL); del SLUS solo `main_text2.c` (main, heap y CD). El resto del SLUS es el SDK y el dibujo en
-//!    asm: lo pone Rust. Se quitan las de port/replaced.txt (ya reescritas en Rust).
+//!    asm: lo pone Rust. Las de port/replaced.txt (ya reescritas en Rust) se compilan igual, como referencia, con
+//!    sitio al principio de cada función para el salto a su versión en Rust (src/graft.rs).
 //! 2. Se compilan con clang (`-DPORT -DPORTABLE`) y una cabecera forzada que renombra la libc del juego (`printf` →
 //!    `psx_printf`…) y, en los overlays, mete sus datos en `.data$moh_<ov>_1`.
 //! 3. Los `.data.s` de splat (MIPS) se traducen a asm de x86 (mismos bytes; los punteros, como reubicaciones).
@@ -22,22 +23,25 @@ use std::process::Command;
 struct Group {
     /// Nombre en units.json.
     exe: &'static str,
-    /// Prefijo de sus símbolos y de su sección de datos (None: el SLUS, sin prefijo).
+    /// Prefijo de sus símbolos (None: el SLUS, sin prefijo).
     prefix: Option<&'static str>,
+    /// Nombre de su sección de datos (`.data$moh_<sect>_1`, entre las marcas `port_ov_<sect>_start` y `_end`).
+    sect: &'static str,
     /// Directorio de sus datos en port/gen/asm.
     data_dir: &'static str,
 }
 
 const GROUPS: &[Group] = &[
-    Group { exe: "slus_009.74", prefix: None, data_dir: "main" },
-    Group { exe: "shell", prefix: Some("shell"), data_dir: "shell" },
-    Group { exe: "level", prefix: Some("level"), data_dir: "level" },
-    Group { exe: "level2p", prefix: Some("level2p"), data_dir: "level2p" },
+    Group { exe: "slus_009.74", prefix: None, sect: "main", data_dir: "main" },
+    Group { exe: "shell", prefix: Some("shell"), sect: "shell", data_dir: "shell" },
+    Group { exe: "level", prefix: Some("level"), sect: "level", data_dir: "level" },
+    Group { exe: "level2p", prefix: Some("level2p"), sect: "level2p", data_dir: "level2p" },
 ];
 
 /// Funciones de la libc del juego (PSY-Q) que chocarían con las de la CRT de Windows o que tienen que comportarse como
 /// en la consola (`rand`): se renombran en todo el C del juego y las pone port/crates/moh/c/libc.c o Rust.
-const LIBC_RENAMES: &[&str] = &["printf", "sprintf", "rand", "srand", "malloc", "calloc", "free", "main", "bzero"];
+const LIBC_RENAMES: &[&str] =
+    &["printf", "sprintf", "rand", "srand", "malloc", "calloc", "free", "main", "bzero", "memcpy", "memset"];
 
 /// Entradas de los overlays que cita la tabla g_Overlays del SLUS.
 const OVERLAY_ENTRIES: &[(&str, &str)] =
@@ -101,7 +105,7 @@ fn main() {
                 "shell" => !name.starts_with("game_"),
                 _ => true,
             };
-            if !keep || replaced.contains(src) {
+            if !keep {
                 continue;
             }
             jobs.push((gi, repo.join(src), dir.join(name.replace(".c", ".o"))));
@@ -109,12 +113,17 @@ fn main() {
     }
     // La libc del juego y lo que el SLUS hacía en C llano: van con el SLUS, sin la cabecera forzada.
     let libc_obj = obj_root.join("main/port_libc.o");
-    compile_c(&clang, &repo, &manifest.join("c/libc.c"), &libc_obj, None);
+    compile_c(&clang, &repo, &manifest.join("c/libc.c"), &libc_obj, None, &[]);
 
     run_parallel(&jobs, |(gi, src, obj)| {
         let g = &GROUPS[*gi];
         let force = obj_root.join(g.data_dir).join("port_force.h");
-        compile_c(&clang, &repo, src, obj, Some(&force));
+        // Las unidades reescritas en Rust: 5 bytes de NOP al principio de cada función, donde graft.rs pone el salto a
+        // la versión en Rust, y sin integrar unas funciones en otras, para que cada una se pueda elegir por separado.
+        let rel = src.strip_prefix(&repo).unwrap().to_string_lossy().replace('\\', "/");
+        let extra: &[&str] =
+            if replaced.contains(&rel) { &["-fpatchable-function-entry=5", "-fno-inline"] } else { &[] };
+        compile_c(&clang, &repo, src, obj, Some(&force), extra);
     });
 
     // 3. Datos: los `.data` de cada ejecutable y el `.rodata` que cita cada unidad con INCLUDE_RODATA (los que quedan
@@ -159,10 +168,7 @@ fn main() {
     let mut data_objs: Vec<(usize, PathBuf)> = Vec::new();
     for (gi, path) in &data_files {
         let g = &GROUPS[*gi];
-        let section = match g.prefix {
-            Some(p) => format!(".data$moh_{p}_1"),
-            None => ".data".to_string(),
-        };
+        let section = format!(".data$moh_{}_1", g.sect);
         let asm = translate_data(&std::fs::read_to_string(path).unwrap(), &section, &all_defs, path);
         let stem = path.file_stem().unwrap().to_str().unwrap().replace('.', "_");
         let dir = obj_root.join(g.data_dir).join("data");
@@ -175,10 +181,12 @@ fn main() {
     let asm_jobs: Vec<(PathBuf, PathBuf)> =
         data_objs.iter().map(|(_, o)| (o.with_extension("s"), o.clone())).collect();
     run_parallel(&asm_jobs, |(s, o)| assemble(&clang, s, o));
-    // Marcas de principio y fin de los datos de cada overlay (port_overlay_load los devuelve a su estado inicial).
+    // Marcas de principio y fin de los datos de cada grupo (port_overlay_load devuelve los de un overlay a su estado
+    // inicial; replay.rs resume todos en la huella de cada retrazado).
     let mut marker_objs = Vec::new();
     for g in GROUPS {
-        if let Some(p) = g.prefix {
+        {
+            let p = g.sect;
             let s = obj_root.join(g.data_dir).join("port_markers.s");
             let o = obj_root.join(g.data_dir).join("port_markers.o");
             std::fs::write(
@@ -276,9 +284,15 @@ fn main() {
     // Todo por debajo de 16 MB: la tabla de ordenación guarda punteros de 24 bits (include/gpu.h, addPrim). También la
     // pila, porque el juego pone primitivas en ella (Screen_ShowImage): con 2 MB, Windows la deja por debajo de la
     // imagen (0x400000); con más no cabe ahí y la pone encima del ejecutable, pasados los 16 MB.
-    for a in ["/BASE:0x400000", "/FIXED", "/DYNAMICBASE:NO", "/LARGEADDRESSAWARE:NO", "/STACK:0x200000"] {
+    // Sin enlace incremental: la dirección de cada función es la función (no un salto intermedio), que es donde
+    // graft.rs pone los suyos.
+    for a in ["/BASE:0x400000", "/FIXED", "/DYNAMICBASE:NO", "/LARGEADDRESSAWARE:NO", "/STACK:0x200000", "/INCREMENTAL:NO"] {
         println!("cargo:rustc-link-arg-bins={a}");
     }
+    // El mapa del enlazador (moh.map, junto a moh.exe): las direcciones de los símbolos, para port/tools/diff_dumps.py.
+    let profile_dir = out.ancestors().find(|p| p.file_name().is_some_and(|n| n == "build")).and_then(Path::parent);
+    let map = profile_dir.unwrap_or(&out).join("moh.map");
+    println!("cargo:rustc-link-arg-bins=/MAP:{}", strip_unc(&map).display());
 }
 
 /// Saca con splat los datos del juego a port/gen/asm (port/tools/prepare_data.py, con uv). El script no hace nada si
@@ -327,14 +341,12 @@ fn force_header(g: &Group) -> String {
     for f in LIBC_RENAMES {
         writeln!(h, "#define {f} psx_{f}").unwrap();
     }
-    if let Some(p) = g.prefix {
-        writeln!(h, "#pragma data_seg(\".data$moh_{p}_1\")").unwrap();
-        writeln!(h, "#pragma bss_seg(\".data$moh_{p}_1\")").unwrap();
-    }
+    writeln!(h, "#pragma data_seg(\".data$moh_{}_1\")", g.sect).unwrap();
+    writeln!(h, "#pragma bss_seg(\".data$moh_{}_1\")", g.sect).unwrap();
     h
 }
 
-fn compile_c(clang: &Path, repo: &Path, src: &Path, obj: &Path, force: Option<&Path>) {
+fn compile_c(clang: &Path, repo: &Path, src: &Path, obj: &Path, force: Option<&Path>, extra: &[&str]) {
     let mut c = Command::new(clang);
     // Objetivo GNU, no MSVC: es el mismo COFF y el mismo cdecl, pero con -mno-ms-bitfields los campos de bits se
     // reparten como en el gcc de MIPS (con MSVC, un `u8 x : 1` seguido de un `u32 y : 1` abre otra palabra y descoloca
@@ -342,11 +354,15 @@ fn compile_c(clang: &Path, repo: &Path, src: &Path, obj: &Path, force: Option<&P
     c.args(["--target=i686-pc-windows-gnu", "-mno-ms-bitfields", "-c", "-O2", "-g", "-gcodeview", "-std=gnu89", "-fms-extensions"])
         // El juego cuenta con el desbordamiento de enteros de MIPS y con accesos que el C estricto no permite.
         .args(["-fwrapv", "-fno-strict-aliasing", "-fno-delete-null-pointer-checks", "-fno-builtin"])
+        // Las variables locales que el juego no inicializa (o solo en parte, como el relleno de las estructuras) valen
+        // 0, no lo que dejó en la pila el código de antes: si no, el juego no haría siempre lo mismo (src/replay.rs).
+        .arg("-ftrivial-auto-var-init=zero")
         .args(["-DPORT", "-DPORTABLE", "-w"])
         .args(["-Wno-error=int-conversion", "-Wno-error=incompatible-function-pointer-types"])
         .args(["-Wno-error=implicit-function-declaration", "-Wno-error=implicit-int", "-Wno-error=return-type"])
         .arg("-I")
         .arg(repo.join("include"));
+    c.args(extra);
     if let Some(f) = force {
         c.arg("-include").arg(f);
     }

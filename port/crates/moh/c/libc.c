@@ -1,19 +1,62 @@
 /*
  * La libc del juego (PSY-Q libc2) que el C de src/ llama con otro nombre (build.rs: LIBC_RENAMES, `printf` →
  * `psx_printf`…). Se compila sin la cabecera forzada y sin la CRT: lo que hace es lo de la consola, no lo de Windows.
- * malloc, calloc y free son los del propio juego (src/main/main_text2.c), y memcpy, strcpy y compañía, los de la CRT,
- * que hacen lo mismo.
+ * malloc, calloc y free son los del propio juego (src/main/main_text2.c); memcpy y memset, los de aquí (con un destino
+ * nulo no hacen nada, como en la consola); strcpy y compañía, los de la CRT, que hacen lo mismo.
  */
 #include <stdarg.h>
 
 typedef unsigned int u32;
 typedef int s32;
 
+/* Sus datos van con los del SLUS (build.rs: la sección de `main`), que replay.rs resume en la huella del estado. */
+#pragma data_seg(".data$moh_main_1")
+#pragma bss_seg(".data$moh_main_1")
+
 /* Rust (psx/sys.rs): escribe una línea del registro del juego. */
 void port_log_game(const char *text, s32 len);
 
 /* rand de libc2 (sdk_8001535C/rand.s): congruencial, semilla en el .bss del SLUS (empieza en 0). */
 static u32 s_RandNext;
+
+/* memcpy y memset de libc2 (sdk_8001535C/memcpy.s y memset.s): si el destino es NULL no hacen nada y devuelven 0
+   (el juego cuenta con ello: Obj_SetAnim copia los vértices de un modelo sin `prevVerts`), y copian byte a byte hacia
+   delante, también cuando los bloques se solapan. Lo que no se solapa lo copia la CRT, más deprisa y con el mismo
+   resultado. */
+typedef unsigned int size_t;
+void *memcpy(void *dst, const void *src, size_t n);
+void *memmove(void *dst, const void *src, size_t n);
+void *memset(void *dst, int c, size_t n);
+
+void *psx_memcpy(void *dst, const void *src, s32 n) {
+    unsigned char *d = dst;
+    const unsigned char *s = src;
+
+    if (dst == 0) {
+        return 0;
+    }
+    if (n <= 0) {
+        return dst;
+    }
+    if (d + n <= s || d >= s + n) {
+        memcpy(d, s, n);
+    } else if (d < s) {
+        memmove(d, s, n);
+    } else {
+        while (n-- > 0) {
+            *d++ = *s++;
+        }
+    }
+    return dst;
+}
+
+void *psx_memset(void *dst, s32 c, s32 n) {
+    if (dst == 0 || n <= 0) {
+        return 0;
+    }
+    memset(dst, c, n);
+    return dst;
+}
 
 s32 psx_rand(void) {
     s_RandNext = s_RandNext * 0x41C64E6D + 0x3039;

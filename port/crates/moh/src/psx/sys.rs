@@ -1,11 +1,10 @@
 //! libetc y libapi: el reloj del vídeo (VSync) y sus callbacks.
 //!
-//! En la consola, VSync(0) esperaba al siguiente retrazado vertical (60 Hz en NTSC). Aquí espera al siguiente tic de
-//! 1/60 s, presenta el fotograma, lee la entrada y llama al callback que haya puesto el juego, que es lo que hacía la
-//! interrupción.
+//! En la consola, VSync(0) esperaba al siguiente retrazado vertical (60 Hz en NTSC). Aquí avanza el reloj del juego
+//! un retrazado (clock.rs, que espera a que pase ese tiempo de verdad), presenta el fotograma, lee la entrada y llama
+//! al callback que haya puesto el juego, que es lo que hacía la interrupción.
 
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, Instant};
 
 static TICKS: AtomicU32 = AtomicU32::new(0);
 
@@ -14,18 +13,17 @@ pub fn vsync_count() -> u32 {
     TICKS.load(Ordering::Relaxed)
 }
 static mut VSYNC_CB: Option<extern "C" fn()> = None;
-static mut NEXT: Option<Instant> = None;
-
-const FRAME: Duration = Duration::from_nanos(1_000_000_000 / 60);
+/// Veces que se ha mirado el contador (`VSync(-1)`) desde el último retrazado.
+static mut POLLS: u32 = 0;
+/// Las que hacen falta para que llegue el retrazado (ver `poll`).
+const POLLS_PER_VSYNC: u32 = 5;
 
 fn tick() {
     unsafe {
-        let now = Instant::now();
-        let next = (*std::ptr::addr_of!(NEXT)).unwrap_or(now);
-        if next > now {
-            std::thread::sleep(next - now);
-        }
-        NEXT = Some((next + FRAME).max(Instant::now() - FRAME));
+        POLLS = 0;
+        let n = TICKS.load(Ordering::Relaxed);
+        crate::replay::on_vsync(n);
+        crate::clock::advance(crate::clock::FRAME);
         let n = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
         crate::debug::tick(n);
         crate::video::present();
@@ -36,14 +34,17 @@ fn tick() {
     }
 }
 
-/// Sin esperar: si ya toca el retrazado, lo da (es lo que hacía la interrupción mientras el juego miraba el contador);
-/// si no, cede la CPU un momento.
+/// `VSync(-1)`: en la consola, el retrazado llegaba por su cuenta mientras el juego miraba el contador dando vueltas
+/// (LEVEL lo hace en `Frame_Sync`, con trabajo de fondo entre vuelta y vuelta). Aquí llega a la quinta vez que se mira
+/// sin que haya llegado: siempre la misma cantidad de trabajo de fondo y siempre dos retrazados por fotograma de LEVEL
+/// (como una consola que nunca va justa), sin depender de lo rápido que vaya el PC. Una sola mirada suelta (la alarma
+/// de prop.c) no lo hace llegar.
 fn poll() {
-    let due = unsafe { (*std::ptr::addr_of!(NEXT)).is_none_or(|n| Instant::now() >= n) };
-    if due {
-        tick();
-    } else {
-        std::thread::sleep(Duration::from_micros(500));
+    unsafe {
+        POLLS += 1;
+        if POLLS >= POLLS_PER_VSYNC {
+            tick();
+        }
     }
 }
 

@@ -1,2 +1,7 @@
-# Unidades de src/ que ya viven en Rust (una ruta por línea, relativa a la raíz del repositorio).
-# build.rs no las compila: las funciones las exporta el crate moh con #[no_mangle].
+# Unidades de src/ reescritas en Rust (una ruta por línea, relativa a la raíz del repositorio).
+#
+# build.rs las sigue compilando, como referencia, con sitio al principio de cada función; al arrancar, src/graft.rs
+# pone ahí un salto a la versión en Rust (la tabla de injertos dice cuál es cuál). `MOH_C=all` o `MOH_C=Función,…`
+# deja las de C, para comparar las dos con una grabación (README: «Comparar C y Rust»).
+src/level/delayed_sound.c
+src/level2p/delayed_sound.c

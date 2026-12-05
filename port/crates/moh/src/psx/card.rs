@@ -38,7 +38,8 @@ const ST_LAST: u32 = 0x53;
 
 struct Card {
     data: Vec<u8>,
-    path: PathBuf,
+    /// Dónde se guarda (None: solo en memoria, al repetir una grabación).
+    path: Option<PathBuf>,
     /// La orden que acabó y su resultado, hasta que `MemCardSync` los recoge.
     done: Option<(i32, i32)>,
     /// La primera aceptación tras `MemCardStart` da tarjeta nueva, como al meterla.
@@ -198,28 +199,37 @@ impl Card {
     }
 
     fn save(&self) {
-        if let Err(e) = std::fs::write(&self.path, &self.data) {
-            crate::log!("tarjeta: no se puede escribir {}: {e}", self.path.display());
+        let Some(path) = &self.path else { return };
+        if let Err(e) = std::fs::write(path, &self.data) {
+            crate::log!("tarjeta: no se puede escribir {}: {e}", path.display());
         }
+    }
+}
+
+/// Lo que hay ahora en la tarjeta de la ranura 1 (su archivo, o una recién formateada si no hay).
+pub fn image() -> Vec<u8> {
+    let path = card_path();
+    match std::fs::read(&path) {
+        Ok(d) if d.len() == CARD_SIZE => {
+            crate::log!("tarjeta: {}", path.display());
+            d
+        }
+        Ok(_) => {
+            crate::log!("tarjeta: {} no mide 128 KB; uso una vacía", path.display());
+            formatted()
+        }
+        Err(_) => formatted(),
     }
 }
 
 fn with<R>(f: impl FnOnce(&mut Card) -> R) -> R {
     let mut g = CARD.lock().unwrap();
-    let c = g.get_or_insert_with(|| {
-        let path = card_path();
-        let data = match std::fs::read(&path) {
-            Ok(d) if d.len() == CARD_SIZE => {
-                crate::log!("tarjeta: {}", path.display());
-                d
-            }
-            Ok(_) => {
-                crate::log!("tarjeta: {} no mide 128 KB; uso una vacía", path.display());
-                formatted()
-            }
-            Err(_) => formatted(),
-        };
-        Card { data, path, done: None, fresh: true, callback: 0 }
+    let c = g.get_or_insert_with(|| match crate::replay::card() {
+        Some(data) => {
+            crate::log!("tarjeta: la de la grabación (no se guarda)");
+            Card { data, path: None, done: None, fresh: true, callback: 0 }
+        }
+        None => Card { data: image(), path: Some(card_path()), done: None, fresh: true, callback: 0 },
     });
     f(c)
 }
@@ -435,7 +445,7 @@ mod tests {
 
     #[test]
     fn crear_escribir_leer_borrar() {
-        let mut c = Card { data: formatted(), path: PathBuf::new(), done: None, fresh: false, callback: 0 };
+        let mut c = Card { data: formatted(), path: None, done: None, fresh: false, callback: 0 };
         assert_eq!(c.create(b"BASLUS-00974MOH", 2), MC_NONE);
         assert_eq!(c.create(b"BASLUS-00974MOH", 1), MC_ALREADY_EXIST);
         let mut src: Vec<u8> = (0..BLOCK * 2).map(|i| i as u8).collect();

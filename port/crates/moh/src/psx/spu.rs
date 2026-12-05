@@ -16,14 +16,11 @@
 
 use crate::audio;
 use std::collections::VecDeque;
-use std::time::Instant;
 
 const RAM_SIZE: usize = 512 * 1024;
 const VOICES: usize = 24;
 /// Muestras por fotograma (44 100 / 60).
 const FRAME_SAMPLES: usize = (audio::RATE / 60) as usize;
-/// Más retraso que esto (una carga larga sin retrazados) y lo perdido no se mezcla: se sigue desde ahora.
-const MAX_BEHIND: u64 = audio::RATE as u64 / 10;
 
 /// Fases de la envolvente.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -176,8 +173,7 @@ struct Spu {
     /// Volumen del CD en la SPU (SpuSetCommonCDVolume, o SsSetSerialVol × 256).
     cd_vol_l: i16,
     cd_vol_r: i16,
-    /// Reloj de la mezcla: cuándo empezó y cuántas muestras lleva.
-    clock: Option<Instant>,
+    /// Muestras mezcladas (la hora del reloj del juego hasta la que va la mezcla).
     produced: u64,
 }
 
@@ -211,7 +207,6 @@ fn spu() -> &'static mut Spu {
             cd_mix: [0x80, 0, 0x80, 0],
             cd_vol_l: 0x7FFF,
             cd_vol_r: 0x7FFF,
-            clock: None,
             produced: 0,
         })
     }
@@ -353,21 +348,15 @@ impl Spu {
     }
 }
 
-/// Mezcla lo que toca hasta ahora por el reloj (44 100 muestras por segundo), lo entrega a la tarjeta y, si la IRQ
-/// saltó, llama al callback del juego. Se llama en cada retrazado y mientras se espera a un vídeo: así el sonido no
-/// depende de cuántos retrazados pida el juego.
+/// Mezcla lo que toca hasta la hora del reloj del juego (clock.rs), lo entrega a la tarjeta y, si la IRQ saltó, llama
+/// al callback del juego. Se llama en cada retrazado y mientras se espera a un vídeo: así el sonido no depende de
+/// cuántos retrazados pida el juego.
 pub fn pump() {
     crate::psx::stream::advance();
     let s = spu();
-    let now = Instant::now();
-    let start = *s.clock.get_or_insert(now);
-    let due = (now - start).as_secs_f64() * audio::RATE as f64;
-    let due = due as u64;
+    let due = crate::clock::now();
     if due <= s.produced {
         return;
-    }
-    if due - s.produced > MAX_BEHIND {
-        s.produced = due - FRAME_SAMPLES as u64;
     }
     let n = (due - s.produced) as usize;
     s.produced = due;
@@ -378,6 +367,11 @@ pub fn pump() {
             cb();
         }
     }
+}
+
+/// La RAM de sonido (replay.rs la resume en la huella del estado).
+pub fn ram() -> &'static [u8] {
+    &spu().ram
 }
 
 /// Las voces de una máscara de bits.

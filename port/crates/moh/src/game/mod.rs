@@ -4,8 +4,13 @@
 //! C con registros de MIPS, que en x86 no compila): el dibujo de los compartimentos, las mallas con esqueleto y el empalme
 //! de tablas de ordenación. Cada rutina está dos veces en el SLUS, para LEVEL y para LEVEL2P (`…2P`), y solo cambian los
 //! datos del overlay que leen: aquí es una sola función con los datos como parámetro (`Ovl`).
+//!
+//! Después, las unidades del C de src/ que se van reescribiendo (port/replaced.txt): `level.rs` es lo que usan del
+//! resto de LEVEL y LEVEL2P, y graft.rs las pone en lugar de las funciones C.
 
 pub mod comp;
+pub mod delayed_sound;
+pub mod level;
 pub mod ot;
 pub mod skin;
 

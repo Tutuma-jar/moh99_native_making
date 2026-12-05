@@ -160,12 +160,3 @@ pub fn submit(samples: &[i16]) {
     out.write(samples);
 }
 
-/// Lo que tarda en oírse lo que se entrega ahora: las muestras que la tarjeta aún tiene en cola.
-pub fn latency() -> std::time::Duration {
-    let Some(out) = (unsafe { (*std::ptr::addr_of_mut!(OUT)).as_mut() }) else {
-        return std::time::Duration::ZERO;
-    };
-    out.reclaim();
-    let queued: usize = out.queued.iter().map(|b| b.data.len() / 2).sum();
-    std::time::Duration::from_secs_f64(queued as f64 / RATE as f64)
-}

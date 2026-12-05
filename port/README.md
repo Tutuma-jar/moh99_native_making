@@ -36,14 +36,61 @@ Teclas: flechas (cruceta), Intro (Start), Retroceso (Select), Z (✕), X (○), 
 El segundo jugador (pantalla partida): I/J/K/L (cruceta), Y (Start), T (Select), N (✕), M (○), H (□), U (△), 7/8
 (L1/R1), 9/0 (L2/R2); su mando queda conectado al pulsar una de ellas. Los mandos de Windows (XInput) también valen: el
 primero es el del puerto 1 y el segundo el del puerto 2 (A ✕, B ○, X □, Y △, LB/RB L1/R1, gatillos L2/R2, el stick
-izquierdo hace de cruceta). F1 alterna entre la pantalla y la VRAM entera, F12 guarda una captura
+izquierdo hace de cruceta), y detrás de ellos los de Sony, DualShock 4 y DualSense, por cable o Bluetooth (sus
+botones; Options es Start y Share/Create, Select). F1 alterna entre la pantalla y la VRAM entera, F12 guarda una captura
 (`shot_<fotograma>.bmp`) y Escape cierra.
 
 La tarjeta de memoria de la ranura 1 es `tarjeta1.mcr`, junto al ejecutable (u otra ruta en `MOH_CARD`): una imagen de
 128 KB con el formato de la tarjeta de verdad, la misma que usan los emuladores. Si no existe, la tarjeta está vacía y
 el archivo se crea al guardar. La ranura 2 está vacía.
 
-Para depurar:
+## Grabar y repetir partidas
+
+El juego es determinista: el tiempo que ve (retrazados, la música, el CD, los vídeos) lo lleva su propio reloj
+(`src/clock.rs`), que avanza en pasos fijos, y no el de Windows. Con la misma entrada hace siempre lo mismo, fotograma
+a fotograma, vaya el PC rápido o lento (si va lento, el juego se ralentiza en vez de saltarse fotogramas).
+
+- `MOH_RECORD=partida.rec` graba los botones de cada retrazado, la tarjeta de memoria con la que se empieza, los
+  ganchos de depuración (`MOH_DEBUG`, `MOH_AUTOWIN`, `MOH_LEVEL`) y, en cada retrazado, la huella de la memoria del
+  juego (los datos del SLUS y de cada overlay, la RAM del juego, el scratchpad, la VRAM y la RAM de sonido).
+- `MOH_REPLAY=partida.rec` la repite (sin teclado ni mandos; la tarjeta, la de la grabación y solo en memoria) y
+  compara la huella en cada retrazado. Al acabar sale con código 0 si todas coinciden y 3 si no; `moh.log` dice el
+  primer retrazado distinto y en qué regiones, y deja su memoria en `volcado_<retrazado>/`. `MOH_REPLAY_CONTINUE=1`
+  sigue con el teclado al acabar.
+- Las huellas solo se comparan con el mismo `moh.exe` que hizo la grabación (la grabación guarda su huella): la memoria
+  del juego guarda punteros, y valores sacados de ellos, que cambian con cualquier cambio en el código. Con otro
+  ejecutable la partida se repite igual, pero sin comparar (lo dice `moh.log`).
+- `MOH_FAST=1` no espera al tiempo real (para repetir deprisa: unos 140 retrazados por segundo).
+- `MOH_DUMP=n` guarda la memoria del retrazado n en `volcado_n/` (la otra mitad de una comparación) y
+  `tools/diff_dumps.py volcado_A volcado_B` dice qué símbolos cambian (con `moh.map`, que el enlace deja junto a
+  `moh.exe`). `MOH_LOG=ruta` lleva `moh.log` (y los volcados) a otro sitio, para lanzar dos a la vez.
+
+Ejemplo (desde `port/`, con `uv` para Python):
+
+```powershell
+$env:MOH_FAST=1; $env:MOH_REPLAY="partida.rec"; .\target\i686-pc-windows-msvc\release\moh.exe; $LASTEXITCODE
+$env:MOH_DUMP=941; .\target\i686-pc-windows-msvc\release\moh.exe   # en las dos ejecuciones que se comparan, cada una con su MOH_LOG
+uv run --no-project python tools\diff_dumps.py a\volcado_941 b\volcado_941
+```
+
+## Comparar C y Rust
+
+Las unidades de `src/` que se reescriben en Rust se apuntan en `replaced.txt`. build.rs las sigue compilando en C, con
+un hueco de 5 bytes al principio de cada función, y al arrancar `src/graft.rs` pone ahí un salto a su versión en Rust.
+El C que las llama y los punteros a ellas que guarda el juego no cambian, y la memoria queda igual con una versión que
+con la otra, así que una grabación hecha con una se repite con la otra:
+
+```powershell
+$env:MOH_C="all"; $env:MOH_RECORD="c.rec"; .\target\i686-pc-windows-msvc\release\moh.exe   # jugar con el C
+Remove-Item env:MOH_C, env:MOH_RECORD; $env:MOH_FAST=1; $env:MOH_REPLAY="c.rec"; .\target\i686-pc-windows-msvc\release\moh.exe   # repetir con Rust
+```
+
+`MOH_C=all` deja todas las funciones en C; `MOH_C=DelayedSound_Update,…` solo esas, para acotar cuál hace algo distinto.
+Una reescritura nueva: la unidad en `replaced.txt`, su versión en `src/game/` (genérica en LEVEL/LEVEL2P, con lo que
+usa del resto del C declarado en `src/game/level.rs`) y una línea por función en la tabla de `src/graft.rs`. De momento
+los datos de la unidad se quedan en C (Rust los usa como `extern`), para que la memoria no cambie de sitio.
+
+## Depurar
 
 - `MOH_SCREENSHOT=200,400` guarda la pantalla en esos fotogramas, `MOH_EXIT=401` cierra en ese fotograma y
   `MOH_INPUT=300:right,340:cross+start/10` pulsa botones (en el fotograma 300, durante 4 fotogramas o los que diga
@@ -107,30 +154,51 @@ port/tools/verify_matching.sh [ruta del clon]   # copia include/ y src/ de este 
   - `card.rs` (libmcrd): la tarjeta de memoria sobre una imagen `.mcr` (directorio, bloques encadenados, crear,
     leer, escribir, borrar y formatear). Las órdenes acaban en el momento y llaman al callback antes de volver.
   - `spu.rs` (libspu y lo que se usa de libsnd): la SPU en software. 512 KB de RAM de sonido, 24 voces ADPCM con su
-    envolvente ADSR, y la IRQ por dirección con la que la música de los niveles rellena su búfer doble. Mezcla por el
-    reloj (44 100 muestras por segundo, en cada retrazado y mientras se espera un fotograma de vídeo), con el audio
+    envolvente ADSR, y la IRQ por dirección con la que la música de los niveles rellena su búfer doble. Mezcla hasta la
+    hora del reloj del juego (44 100 muestras por segundo, en cada retrazado y mientras se espera un fotograma de vídeo), con el audio
     del CD encima, y lo entrega a `src/audio.rs` (waveOut). Sin reverberación: la shell la enciende, pero el juego no
     le manda ninguna voz (todas las enciende con libspu, y solo libsnd las mandaba a ella), así que no se oía.
   - `stream.rs` (`DsRead2` y el anillo `St*` de libcd): la lectura continua de los vídeos, al ritmo del CD (75 o 150
-    sectores por segundo, por el reloj). Junta los sectores de vídeo en fotogramas para `StGetNext` y decodifica el
+    sectores por segundo, por el reloj del juego). Junta los sectores de vídeo en fotogramas para `StGetNext` y decodifica el
     audio XA hacia la SPU. Cada fotograma se le da al juego cuando suena el audio que llegó con él (lo que tarda en
-    pasar por la cola del CD y por la tarjeta de sonido, unos 130 ms), así que imagen y sonido van a la par.
+    pasar por la cola del CD y por la tarjeta de sonido, que se toma fija en 100 ms), así que imagen y sonido van a la
+    par. Los fotogramas esperan en memoria fija, porque el juego guarda los punteros a ellos.
   - `mdec.rs` (libpress): `DecDCTvlc` (el flujo de bits de los `.STR` versión 2, con la tabla de códigos de MPEG-1) y
     el MDEC (descuantización, IDCT y YCbCr a RGB de 15 bits). `DecDCTin` descomprime el fotograma entero y
     `DecDCTout` sirve cada franja y llama al callback antes de volver.
-  - `sys.rs`: `VSync` (60 Hz, presenta el fotograma, mezcla el sonido y lee el teclado), callbacks, contadores.
-    `VSync(-1)` da el retrazado si ya toca, porque LEVEL espera dando vueltas sobre el contador.
+  - `sys.rs`: `VSync` (avanza el reloj un retrazado, presenta el fotograma, mezcla el sonido y lee el teclado),
+    callbacks, contadores. LEVEL espera dando vueltas sobre `VSync(-1)` con trabajo de fondo entre vuelta y vuelta:
+    el retrazado llega a la quinta vuelta, así que hace siempre el mismo trabajo y cada fotograma suyo son dos
+    retrazados.
   - Lo que falta (`_96_remove`, que en la consola desmontaba el CD de la BIOS), stub.
 - `src/game/`: partes del juego reescritas en Rust, las que en el original iban en asm a mano o lo transliteraban:
   `comp.rs` (`Compartment_DrawPolys`: los polígonos de los compartimentos, con niebla, colores animados, luz dinámica
   y la subdivisión de los que se acercan a la cámara), `skin.rs` (`Skin_TransformBones`: los huesos de los modelos
-  con piel) y `ot.rs` (`Ot_Splice`). Exportan los mismos símbolos para LEVEL y LEVEL2P.
+  con piel) y `ot.rs` (`Ot_Splice`). Exportan los mismos símbolos para LEVEL y LEVEL2P. Y las unidades del C ya
+  reescritas (`replaced.txt`, arriba): `delayed_sound.rs`, con lo que usan del resto de LEVEL en `level.rs`.
+- `src/clock.rs`: el reloj del juego, en muestras de audio (1/44 100 s; un retrazado son 735), que marca el paso
+  esperando al tiempo real. `src/replay.rs`: grabar, repetir, la huella y los volcados. `src/graft.rs`: los injertos.
 - `src/video.rs`: la ventana (minifb); enseña la zona de la VRAM que la GPU manda a la pantalla.
 - `src/crash.rs`: el informe de caídas y el vigilante de cuelgues (arriba).
-- `c/libc.c`: la libc del juego (`printf`, `rand` igual que en la consola…), que build.rs renombra (`psx_printf`…)
+- `src/sony.rs`: los mandos de Sony, que Windows no da por XInput: un hilo los busca y otro por mando lee sus
+  informes HID.
+- `c/libc.c`: la libc del juego (`printf`, `rand`, `memcpy` y `memset` igual que en la consola…), que build.rs renombra (`psx_printf`…)
   para que no choque con la de Windows.
+- El C se compila con `-ftrivial-auto-var-init=zero`: las variables locales que el juego no inicializa (o solo en
+  parte, como el relleno de una estructura) valen 0 y no lo que dejó en la pila el código de antes, que cambia de una
+  ejecución a otra. Los datos de cada grupo (el SLUS con la libc, y cada overlay) van en su propia sección, entre
+  `port_ov_<grupo>_start` y `_end`, que es lo que resume la huella.
 
 ## Estado
+
+Fase 4 (determinismo) acabada: el juego hace siempre lo mismo con la misma entrada; se graban y repiten partidas con
+la huella de la memoria en cada retrazado (comprobado con la intro y sus vídeos, la sesión informativa, la misión 1
+jugada y ganada y la vuelta a la shell: 7 200 retrazados iguales; una grabación hecha a toda velocidad también se
+repite igual a la real), y el arnés compara
+una unidad en C con su reescritura en Rust (la primera, `delayed_sound.c`). Sin probar aún: grabar el multijugador.
+La primera partida grabada a mano destapó una caída (al crear un objeto, `Obj_SetAnim` copiaba vértices a un
+`prevVerts` nulo): el `memcpy` y el `memset` de la libc de la consola no hacen nada con un destino nulo, y el puerto
+usaba los de Windows; ahora usa unos como los de la consola.
 
 Fase 3 (la misión 1) acabada: la shell arranca desde el disco con los vídeos de la intro (imagen y sonido), sus menús y
 sus sonidos; la sesión informativa de la misión 1 pone su vídeo en el marco de la pared, y al empezar la misión se carga
