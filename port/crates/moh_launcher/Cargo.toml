@@ -1,0 +1,14 @@
+# El lanzador de la carpeta portátil: elige cómo jugar (en un PC, crear partida en red o unirse a una por su IP) y
+# arranca moh.exe con las variables de entorno que hacen falta. Ver port/README.md, «Carpeta portátil».
+[package]
+name = "moh_launcher"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "moh_launcher"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow"] }
+rfd = "0.18"

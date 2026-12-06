@@ -25,6 +25,7 @@ asm/
 # el puerto nativo: los datos de splat que copia port/tools/prepare_data.sh y la salida de cargo
 port/gen/
 port/target/
+port/dist/
 # las partidas grabadas (MOH_RECORD): llevan la tarjeta de memoria de quien juega
 port/*.rec
 expected/

@@ -1,0 +1,96 @@
+﻿# Arma la carpeta portátil del juego: port\dist\MedalOfHonor, con el lanzador, el juego, el motor, el renderizador y
+# el runtime de Visual C++ de 32 bits (que no todos los Windows traen). Se copia a otro PC tal cual.
+#
+#   powershell -ExecutionPolicy Bypass -File port\tools\portable.ps1             # compila y arma
+#   powershell -ExecutionPolicy Bypass -File port\tools\portable.ps1 -ConDisco   # y copia la imagen del disco de disc\
+#   powershell -ExecutionPolicy Bypass -File port\tools\portable.ps1 -Zip        # y la comprime en port\dist\MedalOfHonor.zip
+#
+# La imagen del disco es la tuya (la del README de la raíz): sin -ConDisco, pon el .bin en la carpeta a mano, o elígelo
+# desde el lanzador. Los dos PCs de una partida en red necesitan la misma carpeta (el mismo moh.exe y el mismo disco).
+param(
+    [switch]$ConDisco,
+    [switch]$Zip,
+    [switch]$SinCompilar
+)
+$ErrorActionPreference = 'Stop'
+
+$port = Split-Path -Parent $PSScriptRoot
+$repo = Split-Path -Parent $port
+$bin = Join-Path $port 'target\i686-pc-windows-msvc\release'
+$out = Join-Path $port 'dist\MedalOfHonor'
+
+if (-not $SinCompilar) {
+    Write-Host 'Compilando (release)...'
+    Push-Location $port
+    try {
+        cargo build --release
+        if ($LASTEXITCODE -ne 0) { throw "cargo build ha fallado ($LASTEXITCODE)" }
+    } finally {
+        Pop-Location
+    }
+}
+
+# El runtime de Visual C++ (x86) de las Build Tools: Microsoft permite llevarlo junto al programa.
+$vc = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Microsoft Visual Studio", "$env:ProgramFiles\Microsoft Visual Studio" `
+        -Recurse -Filter vcruntime140.dll -ErrorAction SilentlyContinue |
+    Where-Object { $_.FullName -match '\\Redist\\MSVC\\[^\\]+\\x86\\Microsoft\.VC\d+\.CRT\\' } |
+    Sort-Object FullName -Descending | Select-Object -First 1
+if (-not $vc) { throw 'No encuentro vcruntime140.dll (x86) en el Redist de Visual Studio' }
+
+New-Item -ItemType Directory -Force $out | Out-Null
+$files = @(
+    @{ From = Join-Path $bin 'moh.exe'; To = 'moh.exe' },
+    @{ From = Join-Path $bin 'moh_engine.dll'; To = 'moh_engine.dll' },
+    @{ From = Join-Path $bin 'moh_gfx.dll'; To = 'moh_gfx.dll' },
+    @{ From = Join-Path $bin 'moh_launcher.exe'; To = 'Medal of Honor.exe' },
+    @{ From = $vc.FullName; To = 'vcruntime140.dll' }
+)
+foreach ($f in $files) {
+    if (-not (Test-Path $f.From)) { throw "Falta $($f.From)" }
+    Copy-Item $f.From (Join-Path $out $f.To) -Force
+}
+
+if ($ConDisco) {
+    $disc = Get-ChildItem (Join-Path $repo 'disc') -Filter *.bin | Sort-Object Name | Select-Object -First 1
+    if (-not $disc) { throw 'No hay ningún .bin en disc\' }
+    $dest = Join-Path $out $disc.Name
+    if (-not (Test-Path $dest) -or (Get-Item $dest).Length -ne $disc.Length) {
+        Write-Host "Copiando el disco ($([math]::Round($disc.Length / 1MB)) MB)..."
+        Copy-Item $disc.FullName $dest -Force
+    }
+}
+
+$leeme = @'
+Medal of Honor (PS1), puerto nativo para Windows
+================================================
+
+Abre «Medal of Honor.exe»: es el lanzador. Elige cómo jugar y pulsa Jugar.
+
+- En este PC: uno o dos jugadores (el segundo, con el segundo mando o las teclas I J K L, N, M, H, U, Y).
+- Crear partida en red: eres el jugador 1. Dale al otro la IP que enseña el lanzador y el puerto (7777).
+  Por Internet, el otro usa tu IP pública y tienes que abrir el puerto, en TCP y UDP, en tu router.
+  Si Windows pregunta si dejas pasar al juego por el cortafuegos, di que sí.
+  Cuando el otro se haya unido, se abre el juego: entra en MULTIPLAYER.
+- Unirse a una partida en red: pon la IP y el puerto del que la ha creado.
+
+Para jugar en red, los dos tenéis que tener esta misma carpeta (el mismo juego y el mismo disco).
+
+El disco: la imagen .bin del CD (MODE2/2352), en esta carpeta, o elígela en el lanzador.
+La partida guardada va en tarjeta1.mcr y el registro en moh.log, aquí mismo.
+
+Teclas: flechas (cruceta), Intro (Start), Retroceso (Select), Z (X), X (círculo), A (cuadrado), S (triángulo),
+Q/W (L1/R1), 1/2 (L2/R2). Con «Ratón y teclado»: W A S D andar, el ratón apunta, clic izquierdo dispara,
+derecho apunta, Espacio salta, C se agacha, E usa, R recarga, Q o la rueda cambian de arma, F2 lo quita.
+Los mandos de Xbox y de PlayStation (DualShock 4 y DualSense) también valen. F12 guarda una captura. Escape cierra.
+'@
+Set-Content -Path (Join-Path $out 'LEEME.txt') -Value $leeme -Encoding utf8
+
+if ($Zip) {
+    $z = Join-Path $port 'dist\MedalOfHonor.zip'
+    if (Test-Path $z) { Remove-Item $z -Force }
+    Compress-Archive -Path $out -DestinationPath $z
+    Write-Host "Comprimido en $z"
+}
+
+Write-Host "Carpeta portátil: $out"
+Get-ChildItem $out | Format-Table Name, @{ n = 'MB'; e = { [math]::Round($_.Length / 1MB, 1) } } -AutoSize

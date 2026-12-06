@@ -165,6 +165,7 @@ pub fn present() {
         // Con el modo ratón en una misión, Esc pausa (mouse.rs).
         if !w.is_open() || (w.is_key_down(Key::Escape) && !crate::mouse::active()) {
             crate::log!("ventana cerrada");
+            crate::net::bye();
             std::process::exit(0);
         }
         if w.is_key_pressed(Key::F1, KeyRepeat::No) {
@@ -215,6 +216,7 @@ pub fn present() {
         }
         if st.exit_at == Some(st.frame) {
             crate::log!("MOH_EXIT: fotograma {}", st.frame);
+            crate::net::bye();
             std::process::exit(0);
         }
         input(st);
@@ -260,8 +262,9 @@ fn draw_soft(st: &mut State, vram: &[u16; VRAM_W * VRAM_H], d: &crate::psx::gpu:
 
 /// Pasa el teclado, los mandos y MOH_INPUT a los mandos de la consola.
 fn input(st: &mut State) {
-    let (mouse_buttons, mouse) = crate::mouse::poll(&mut st.window, st.frame);
-    {
+    let player = crate::net::local_player();
+    let (mouse_buttons, mouse) = crate::mouse::poll(&mut st.window, st.frame, player);
+    let b = {
         let w = &st.window;
         // Con el modo ratón en una misión, A, S, Q, W, 1 y 2 son suyas (WASD y lo demás, mouse.rs).
         let modern = crate::mouse::active();
@@ -335,12 +338,24 @@ fn input(st: &mut State) {
             b |= (*pad as u32) << (16 * i);
         }
         st.gamepads = [!pads.is_empty(), pads.len() > 1];
-        if b >> 16 != 0 && !st.pad2 {
+        if b >> 16 != 0 && !st.pad2 && !crate::net::active() {
             crate::log!("mando 2 conectado");
             st.pad2 = true;
         }
-        let (b, pad2, mouse) = crate::replay::input(b, st.pad2 || st.gamepads[1], mouse);
-        crate::mouse::apply(mouse);
-        crate::psx::pad::update(b as u16, pad2.then_some((b >> 16) as u16));
-    }
+        b
+    };
+    // En red, lo de este PC (sus teclas y su mando, los del puerto 1) va a su jugador, y lo del otro llega por la red.
+    let (b, pad2, mice) = if crate::net::active() {
+        let w = &mut st.window;
+        let (b, mice) = crate::net::input(b as u16, mouse, &mut || {
+            w.update();
+            w.is_open()
+        });
+        (b, true, mice)
+    } else {
+        (b, st.pad2 || st.gamepads[1], [mouse, crate::mouse::Mouse::default()])
+    };
+    let (b, pad2, mice) = crate::replay::input(b, pad2, mice);
+    crate::mouse::apply(mice);
+    crate::psx::pad::update(b as u16, pad2.then_some((b >> 16) as u16));
 }

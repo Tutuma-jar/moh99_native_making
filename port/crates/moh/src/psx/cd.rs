@@ -7,7 +7,7 @@
 //! `DsRead` y el callback se llama antes de volver. Si el callback pide otra lectura (el flujo de compartimentos de
 //! src/level/cd.c), se encola y la hace el `DsRead` de fuera, para no anidar.
 //!
-//! La imagen se busca en `MOH_DISC` (ruta del `.bin`), si no en `disc/` del repositorio y, si no, junto al ejecutable.
+//! La imagen se busca en `MOH_DISC` (ruta del `.bin`), si no junto al ejecutable y, si no, en `disc/` del repositorio.
 
 use crate::log;
 use std::fs::File;
@@ -53,10 +53,12 @@ fn find_image() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("MOH_DISC") {
         return Some(PathBuf::from(p));
     }
-    let mut dirs = vec![PathBuf::from(env!("MOH_REPO_DIR")).join("disc")];
+    // Primero junto al ejecutable (la carpeta portátil lleva el suyo), luego en disc/ del repositorio.
+    let mut dirs = Vec::new();
     if let Some(d) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
         dirs.push(d);
     }
+    dirs.push(PathBuf::from(env!("MOH_REPO_DIR")).join("disc"));
     for d in dirs {
         let Ok(rd) = std::fs::read_dir(&d) else { continue };
         let mut bins: Vec<PathBuf> = rd
@@ -69,6 +71,18 @@ fn find_image() -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Huella de la imagen del disco (su tamaño y sus primeros 64 sectores: el volumen y los directorios), para ver en red
+/// (net.rs) que los dos PCs juegan con el mismo disco. 0 si no hay imagen.
+pub fn fingerprint() -> u64 {
+    let Some(mut f) = find_image().and_then(|p| File::open(p).ok()) else { return 0 };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut head = vec![0u8; (64 * RAW).min(len) as usize];
+    if f.read_exact(&mut head).is_err() {
+        return 0;
+    }
+    crate::replay::hash(&head) ^ len.rotate_left(32)
 }
 
 fn open() -> bool {

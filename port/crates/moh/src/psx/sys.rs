@@ -23,6 +23,7 @@ fn tick() {
         POLLS = 0;
         let n = TICKS.load(Ordering::Relaxed);
         crate::replay::on_vsync(n);
+        crate::net::on_vsync(n);
         crate::clock::advance(crate::clock::FRAME);
         let n = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
         crate::debug::tick(n);

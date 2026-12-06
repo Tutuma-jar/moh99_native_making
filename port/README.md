@@ -33,8 +33,9 @@ cargo build
 `moh_engine.dll` (el motor en Rust, que `moh.exe` carga al arrancar) y `moh_gfx.dll` (el renderizador por GPU). Se
 arranca `moh.exe`; `cargo run` no vale, porque el crate es la DLL.
 
-`moh.exe` escribe su registro en `moh.log`, junto al ejecutable. Lee el disco de la imagen `disc/*.bin` (MODE2/2352,
-la del README de la raíz); si está en otro sitio, pon la ruta del `.bin` en `MOH_DISC`.
+`moh.exe` escribe su registro en `moh.log`, junto al ejecutable. Lee el disco de la imagen `.bin` (MODE2/2352,
+la del README de la raíz) que haya junto al ejecutable o, si no, en `disc/`; si está en otro sitio, pon la ruta del
+`.bin` en `MOH_DISC`.
 
 La imagen la pinta la tarjeta gráfica (`moh_gfx.dll`, que `cargo build` deja junto a `moh.exe`) a cuatro veces la
 resolución de la consola y con los vértices en posiciones de subpíxel, así que el escenario no tiembla al moverse.
@@ -56,7 +57,8 @@ saltar, C o Control agacharse, E o R usar y recargar, Q o la rueda cambiar de ar
 no cierra). Las flechas, Intro y las demás teclas del mando siguen valiendo, y las teclas se pasan a los botones del
 esquema de control elegido en el juego, así que vale con cualquiera. En los menús y fuera de las misiones el ratón no
 hace nada y el cursor se ve. `MOH_MOUSE_SENS` multiplica la sensibilidad (1: 0,05° por cuenta) y `MOH_MOUSE_INVERT=1`
-invierte el eje vertical. Solo el jugador 1. Cambia lo que hace el juego, así que las grabaciones guardan el ratón.
+invierte el eje vertical. Mueve al jugador 1 (en red, al de cada PC). Cambia lo que hace el juego, así que las
+grabaciones guardan el ratón.
 
 Teclas (sin el modo ratón): flechas (cruceta), Intro (Start), Retroceso (Select), Z (✕), X (○), A (□), S (△), Q/W (L1/R1), 1/2 (L2/R2).
 El segundo jugador (pantalla partida): I/J/K/L (cruceta), Y (Start), T (Select), N (✕), M (○), H (□), U (△), 7/8
@@ -100,6 +102,59 @@ $env:MOH_FAST=1; $env:MOH_REPLAY="partida.rec"; .\target\i686-pc-windows-msvc\re
 $env:MOH_DUMP=941; .\target\i686-pc-windows-msvc\release\moh.exe   # en las dos ejecuciones que se comparan, cada una con su MOH_LOG
 uv run --no-project python tools\diff_dumps.py a\volcado_941 b\volcado_941
 ```
+
+## Jugar en red
+
+La pantalla partida, con cada jugador en su PC. Por la red solo van los mandos: los dos PCs ejecutan la misma partida
+entera, desde el arranque, con los mismos mandos en cada retrazado (*lockstep*), así que el juego tiene que hacer
+exactamente lo mismo en los dos (lo que comprueban las grabaciones, arriba).
+
+```powershell
+$env:MOH_HOST=7777; .\target\i686-pc-windows-msvc\release\moh.exe                    # el anfitrión: jugador 1, lleva los menús
+$env:MOH_JOIN="192.168.1.20:7777"; .\target\i686-pc-windows-msvc\release\moh.exe     # el otro: jugador 2
+```
+
+- Los dos tienen que tener **el mismo `moh.exe` y la misma imagen del disco** (el saludo lo comprueba): lo más fácil es
+  copiar la carpeta del juego compilado de un PC al otro. El motor (`moh_engine.dll`) mejor también, aunque no lo exige.
+- El anfitrión abre el puerto en TCP y UDP (en Internet, hay que redirigirlo en su router; el que se une no necesita
+  nada). `MOH_HOST=127.0.0.1:7777` escucha solo en esa dirección (para probar en un mismo PC).
+- Cada uno juega con su teclado, su mando o su ratón (`MOH_MOUSE`) como si fuera el jugador 1, y le llega a su
+  jugador. El anfitrión elige en los menús; el del otro solo cuenta en la partida.
+- El anfitrión le manda al otro las variables que cambian lo que hace el juego (`MOH_WIDE`, `MOH_DEBUG`…) y su
+  tarjeta de memoria, con la que juegan los dos (el otro no la guarda).
+- Lo que se pulsa se aplica `MOH_NET_DELAY` retrazados después (lo decide el anfitrión; 4 por defecto, unos 67 ms):
+  tiene que bastar para que llegue al otro PC, o el juego espera a que llegue (`moh.log` apunta cada 1 200
+  retrazados las esperas y, si alguna pasa de 100 ms, en qué retrazado). Con más distancia, más retardo.
+- Cada 8 retrazados los dos comparan la huella de la memoria del juego: si no coincide, `moh.log` dice
+  `DESINCRONIZADA` y en qué retrazado. Para buscar la causa, grabar los dos (`MOH_RECORD`): las grabaciones de los dos
+  PCs tienen que ser iguales byte a byte, y cada una se repite sin red.
+- Al cerrar la ventana el otro también se cierra; si el otro deja de contestar 20 s (`MOH_NET_TIMEOUT`), se cierra
+  con el código 4.
+- Para probar: `MOH_NET_LAG=ms` retrasa lo que manda ese PC, `MOH_NET_LOSS=n` tira el n % de sus paquetes y
+  `MOH_NET_TEST_DESYNC=n` cambia un byte de su memoria en el retrazado n.
+
+## Carpeta portátil
+
+`tools\portable.ps1` arma `port\dist\MedalOfHonor`, una carpeta que se copia a otro PC tal cual: el lanzador
+(`Medal of Honor.exe`), `moh.exe`, `moh_engine.dll`, `moh_gfx.dll`, el runtime de Visual C++ de 32 bits
+(`vcruntime140.dll`, de las Build Tools: no todos los Windows lo traen) y un `LEEME.txt`.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File port\tools\portable.ps1 -ConDisco
+```
+
+Compila en release antes de copiar (con `-SinCompilar`, no); `-ConDisco` copia también la imagen del disco de `disc\` (si no, pon el
+`.bin` en la carpeta a mano o elígelo en el lanzador) y `-Zip` deja además `port\dist\MedalOfHonor.zip`. `moh.exe`
+busca el disco primero junto a sí mismo.
+
+El lanzador (`crates/moh_launcher`, con egui) elige cómo jugar: en un PC, crear partida en red (enseña la IP local
+de este PC y deja elegir el puerto y el retardo) o unirse (la IP y el puerto del otro); y las opciones (ratón y
+teclado con su sensibilidad, panorámico, perspectiva, resolución, sin GPU). Arranca `moh.exe` con las variables de
+entorno de arriba y, mientras el juego espera al otro jugador (sin ventana todavía), enseña lo último que `moh.log`
+dice de la red; al cerrarse el juego, dice por qué (el otro ha salido, no contesta, no le deja entrar…). Lo elegido se
+guarda en `lanzador.ini`, junto a él; `--jugar` arranca enseguida con eso (para un acceso directo). Los dos PCs de una
+partida en red necesitan la misma carpeta: mejor armarla una vez y copiarla, porque un `moh.exe` enlazado en otra
+carpeta no sale igual y el saludo lo rechaza.
 
 ## Comparar C y Rust
 
@@ -240,12 +295,20 @@ port/tools/verify_matching.sh [ruta del clon]   # copia include/ y src/ de este 
   una tabla de vista y `DrawPrim`; los rellenos sin textura de todo el ancho (fundidos, separador de la pantalla
   partida) se quedan como están.
 - Ratón (`MOH_MOUSE`, `src/mouse.rs`): en cada retrazado el motor lee cuánto se ha movido el cursor y lo devuelve al
-  centro de la ventana, y pasa las teclas y los botones del ratón a los botones que el esquema de control del jugador 1
+  centro de la ventana, y pasa las teclas y los botones del ratón a los botones que el esquema de control de su jugador
   usa para cada acción (`g_CtlActMask` y `g_CtlDigital` del overlay cargado). `Player_Control`, en los dos
   `player.c`, pregunta bajo `PORT` (`src/level/port_mouse.h`) si hay modo ratón; si lo hay, gira la vista con lo que
   se ha movido en vez de con los ejes del mando y deja la mira en su sitio. Lo que se ha movido y si el modo está puesto
-  van en cada retrazado de la grabación (versión 3), y `MOH_INPUT` lo simula: `1700:mx=40/30` (40 cuentas a la derecha
+  van en cada retrazado de la grabación (desde la versión 4, de cada jugador), y `MOH_INPUT` lo simula: `1700:mx=40/30` (40 cuentas a la derecha
   en cada uno de 30 retrazados), `my=`, `lmb`, `rmb`, `kw`, `ka`, `ks`, `kd`.
+- Red (`src/net.rs`): el saludo va por TCP (la tarjeta no cabe en un paquete UDP) y los mandos por UDP: cada paquete
+  repite los mandos que el otro aún no ha confirmado y lleva las últimas huellas. Se engancha en `video.rs`, justo
+  antes de `replay::input`, así que una grabación hecha en red guarda los mandos de los dos. Cuando un PC espera al
+  otro, `clock::forgive` perdona ese rato al reloj real: si no, correría para recuperarlo y volvería a ir por delante.
+- La pila del juego empieza siempre en la misma dirección (64 KB por debajo de la base de la del hilo; `run_game` en
+  `lib.rs`), no donde acaben los marcos del motor: el C guarda a veces direcciones de la pila en su memoria
+  (`Zone_FloorAt` deja en `g_pFloorPos` el `VECTOR` de quien la llama), y si la pila se moviera con cada cambio en Rust,
+  la huella también.
 - `src/crash.rs`: el informe de caídas y el vigilante de cuelgues (arriba).
 - `src/sony.rs`: los mandos de Sony, que Windows no da por XInput: un hilo los busca y otro por mando lee sus
   informes HID.
@@ -258,6 +321,20 @@ port/tools/verify_matching.sh [ruta del clon]   # copia include/ y src/ de este 
 
 ## Estado
 
+Fase 6 (jugar en red desde la pantalla partida) empezada. Hecho: la pantalla partida se graba y se repite igual
+(2 399 retrazados de LEVEL2P desde la shell, con los dos jugadores andando, girando y disparando; grabada en tiempo
+real y con sonido sale byte a byte igual que a toda velocidad y sin sonido), también con el ratón. Y el juego en red
+por lockstep (arriba), probado con dos procesos en el mismo PC: las grabaciones de los dos salen iguales byte a byte,
+también con 30 ms de retardo y un 10 % de paquetes perdidos en cada sentido, y con el ratón en el que se une (gira al
+jugador 2); la desincronización provocada se detecta en los dos en el mismo retrazado. Y con dos PCs de verdad en la
+misma red local, con la carpeta portátil (abajo): funciona. Sin probar aún: por Internet. Por hacer: que cada PC enseñe y suene solo su jugador (ahora los dos ven la
+pantalla partida entera) y, más adelante, *rollback* para que el retardo no se note.
+
+Un cambio de esta fase en las grabaciones: la versión 4 guarda el ratón de cada jugador (las de antes se siguen
+leyendo). Y la pila del juego ya no se mueve con el motor (arriba): las grabaciones hechas antes de esto, al
+repetirlas, pueden salir distintas desde que se carga una misión (una dirección de la pila en `g_pFloorPos`; visto
+con la pantalla partida), aunque la partida es la misma.
+
 Fase 5 (alta resolución y panorámico) cerrada. Los 64 bits quedan para cuando los subsistemas que guardan punteros
 estén reescritos en Rust (arriba). Hecho: el renderizador por GPU, a 4× y con precisión de
 subpíxel (comprobado con la shell, la sesión informativa y la misión 1; una grabación hecha con él se repite con la
@@ -269,13 +346,13 @@ perspectiva, como opción. Y las huellas estables entre compilaciones: el juego 
 (`moh_engine.dll`) van por separado, y una grabación hecha con un motor se compara con otro (comprobado con 160 KB
 más de código y datos en el motor: 2 199 retrazados de la misión 1, todas las huellas iguales). Y el modo ratón y
 teclado, como opción (comprobado en la misión 1: girar, andar, apuntar, disparar y de lado; una grabación con el ratón
-se repite con todas las huellas iguales). Sin probar aún con el ratón: la pantalla partida.
+se repite con todas las huellas iguales).
 
 Fase 4 (determinismo) acabada: el juego hace siempre lo mismo con la misma entrada; se graban y repiten partidas con
 la huella de la memoria en cada retrazado (comprobado con la intro y sus vídeos, la sesión informativa, la misión 1
 jugada y ganada y la vuelta a la shell: 7 200 retrazados iguales; una grabación hecha a toda velocidad también se
 repite igual a la real), y el arnés compara
-una unidad en C con su reescritura en Rust (la primera, `delayed_sound.c`). Sin probar aún: grabar el multijugador.
+una unidad en C con su reescritura en Rust (la primera, `delayed_sound.c`).
 La primera partida grabada a mano destapó una caída (al crear un objeto, `Obj_SetAnim` copiaba vértices a un
 `prevVerts` nulo): el `memcpy` y el `memset` de la libc de la consola no hacen nada con un destino nulo, y el puerto
 usaba los de Windows; ahora usa unos como los de la consola.

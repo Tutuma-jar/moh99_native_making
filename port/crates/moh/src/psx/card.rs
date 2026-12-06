@@ -226,7 +226,8 @@ fn with<R>(f: impl FnOnce(&mut Card) -> R) -> R {
     let mut g = CARD.lock().unwrap();
     let c = g.get_or_insert_with(|| match crate::replay::card() {
         Some(data) => {
-            crate::log!("tarjeta: la de la grabación (no se guarda)");
+            let whose = if crate::net::card().is_some() { "la del anfitrión, en red" } else { "la de la grabación" };
+            crate::log!("tarjeta: {whose} (no se guarda)");
             Card { data, path: None, done: None, fresh: true, callback: 0 }
         }
         None => Card { data: image(), path: Some(card_path()), done: None, fresh: true, callback: 0 },

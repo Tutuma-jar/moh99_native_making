@@ -56,6 +56,16 @@ pub fn advance(samples: u64) {
     }
 }
 
+/// Perdona un rato de tiempo real en que el juego ha estado parado a propósito (esperando al otro PC en red, net.rs):
+/// el juego sigue desde ahí a su paso en vez de correr para recuperarlo, que lo volvería a poner por delante del otro.
+pub fn forgive(d: Duration) {
+    unsafe {
+        if let Some(r) = (*std::ptr::addr_of_mut!(REAL0)).as_mut() {
+            *r += d;
+        }
+    }
+}
+
 /// Muestras de un intervalo en tiempo real (para constantes como la latencia nominal del audio).
 pub const fn samples(d: Duration) -> u64 {
     d.as_millis() as u64 * RATE / 1000

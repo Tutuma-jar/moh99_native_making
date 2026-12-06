@@ -15,6 +15,7 @@ mod gamepad;
 mod gfx;
 mod graft;
 mod mouse;
+mod net;
 mod overlay;
 mod psx;
 mod replay;
@@ -30,6 +31,7 @@ extern "C" {
 #[no_mangle]
 pub extern "C" fn moh_engine_main() {
     psx::log::init();
+    net::init();
     replay::init();
     crash::init();
     log!("moh: arranque ({} funciones del SDK aún son stubs)", psx::stubs::MISSING_FUNCS);
@@ -41,5 +43,34 @@ pub extern "C" fn moh_engine_main() {
     video::init();
     sony::init();
     audio::init();
-    unsafe { psx_main() };
+    net::start();
+    unsafe { run_game() };
+}
+
+/// Por debajo de la base de la pila del hilo, dónde empieza la del juego (lo que usan el arranque de Windows y de
+/// moh.exe y `moh_engine_main` cabe de sobra por encima).
+const GAME_STACK_OFFSET: usize = 64 * 1024;
+
+/// Arranca el juego con la pila siempre en la misma dirección. El C guarda a veces direcciones de la pila en su memoria
+/// (`Zone_FloorAt` deja en `g_pFloorPos` el `VECTOR` de quien la llama), así que si la pila del juego empezara donde
+/// acaban los marcos del motor, un cambio en Rust movería esas direcciones y cambiaría la huella de la memoria
+/// (replay.rs): ni las grabaciones se podrían comparar con otro motor ni, en red, dos versiones del motor jugarían igual.
+unsafe fn run_game() -> ! {
+    let base: usize;
+    let sp: usize;
+    std::arch::asm!("mov {}, fs:[4]", out(reg) base);
+    std::arch::asm!("mov {}, esp", out(reg) sp);
+    let top = (base - GAME_STACK_OFFSET) & !0xF;
+    if sp <= top + 0x100 {
+        log!("pila: el motor ya usa más de {} KB; el juego empieza donde está", GAME_STACK_OFFSET / 1024);
+        psx_main();
+        unreachable!();
+    }
+    // Windows va dando la pila página a página (la de guarda): se tocan todas hasta la nueva cima, en orden.
+    let mut a = sp & !0xFFF;
+    while a > top - 0x1000 {
+        a -= 0x1000;
+        std::ptr::read_volatile(a as *const u8);
+    }
+    std::arch::asm!("mov esp, {top}", "call {f}", "ud2", top = in(reg) top, f = in(reg) psx_main as unsafe extern "C" fn() as usize, options(noreturn));
 }

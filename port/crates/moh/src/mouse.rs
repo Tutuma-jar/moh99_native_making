@@ -1,5 +1,6 @@
-//! Ratón y teclado como en los shooters de PC, solo en las misiones (LEVEL y LEVEL2P, jugador 1). Se enciende con
-//! `MOH_MOUSE=1` y se enciende y apaga en marcha con F2.
+//! Ratón y teclado como en los shooters de PC, solo en las misiones (LEVEL y LEVEL2P). Se enciende con `MOH_MOUSE=1` y
+//! se enciende y apaga en marcha con F2. Mueve al jugador de este PC: el 1 o, en red (net.rs), el que le toque; el juego
+//! lleva el ratón de cada jugador por separado.
 //!
 //! - El ratón gira la vista y la mira se queda quieta (src/level/port_mouse.h, bajo PORT en los dos player.c): el C
 //!   pide en cada fotograma lo que se ha movido (`port_mouse_look`). Apuntando va más despacio, para afinar.
@@ -40,11 +41,11 @@ struct State {
     invert: bool,
     /// El cursor está capturado (escondido y en el centro de la ventana).
     captured: bool,
-    /// Lo que se ha movido desde la última vez que el juego lo pidió, y los retrazados desde entonces.
-    acc: (i32, i32),
-    age: u32,
-    /// Lo que vale para el juego (de la entrada o de la grabación).
-    on: bool,
+    /// Por jugador: lo que se ha movido desde la última vez que el juego lo pidió, y los retrazados desde entonces.
+    acc: [(i32, i32); 2],
+    age: [u32; 2],
+    /// Por jugador, lo que vale para el juego (de la entrada, de la red o de la grabación).
+    on: [bool; 2],
     /// Retrazados que le quedan a la pulsación de cambiar de arma de la rueda.
     wheel: u32,
     /// MOH_INPUT: (retrazado, duración, dx, dy, botones del ratón y teclas: bit 0 lmb, 1 rmb, 2 kw, 3 ka, 4 ks, 5 kd).
@@ -61,9 +62,9 @@ fn state() -> &'static mut State {
             sens: std::env::var("MOH_MOUSE_SENS").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0),
             invert: std::env::var("MOH_MOUSE_INVERT").is_ok_and(|v| v == "1"),
             captured: false,
-            acc: (0, 0),
-            age: 0,
-            on: false,
+            acc: [(0, 0); 2],
+            age: [0; 2],
+            on: [false; 2],
             wheel: 0,
             script: script(),
         })
@@ -114,7 +115,7 @@ pub fn on_overlay(file: &str) {
         "LEVEL2P.BIN" => 2,
         _ => 0,
     };
-    s.acc = (0, 0);
+    s.acc = [(0, 0); 2];
 }
 
 /// El modo ratón manda en el teclado (hay misión y está pedido): video.rs deja entonces las teclas que chocan.
@@ -166,9 +167,9 @@ fn hwnd(w: &Window) -> Option<isize> {
     }
 }
 
-/// En cada retrazado, desde video.rs: F2, el cursor, y los botones del puerto 1 y el movimiento del ratón (antes de
-/// pasar por la grabación).
-pub fn poll(w: &mut Window, frame: u64) -> (u16, Mouse) {
+/// En cada retrazado, desde video.rs: F2, el cursor, y los botones del mando del jugador `player` (0 o 1: el de este
+/// PC) y el movimiento del ratón (antes de pasar por la red y la grabación).
+pub fn poll(w: &mut Window, frame: u64, player: usize) -> (u16, Mouse) {
     let s = state();
     if w.is_key_pressed(Key::F2, KeyRepeat::No) {
         s.want = !s.want;
@@ -228,9 +229,9 @@ pub fn poll(w: &mut Window, frame: u64) -> (u16, Mouse) {
     // Los botones del mando que el esquema de control usa para cada cosa.
     let (act, dig) = unsafe {
         if s.level == 1 {
-            (&level__g_CtlActMask[0], &level__g_CtlDigital[0])
+            (&level__g_CtlActMask[player], &level__g_CtlDigital[player])
         } else {
-            (&level2p__g_CtlActMask[0], &level2p__g_CtlDigital[0])
+            (&level2p__g_CtlActMask[player], &level2p__g_CtlDigital[player])
         }
     };
     let mut b = 0u32;
@@ -256,32 +257,35 @@ pub fn poll(w: &mut Window, frame: u64) -> (u16, Mouse) {
     ((b as u16).swap_bytes(), mouse)
 }
 
-/// El ratón de este retrazado, ya pasado por la grabación: lo que verá el juego.
-pub fn apply(m: Mouse) {
+/// El ratón de cada jugador en este retrazado, ya pasado por la red y la grabación: lo que verá el juego.
+pub fn apply(mice: [Mouse; 2]) {
     let s = state();
-    s.on = m.on;
-    if !m.on {
-        s.acc = (0, 0);
-        return;
+    for (p, m) in mice.into_iter().enumerate() {
+        s.on[p] = m.on;
+        if !m.on {
+            s.acc[p] = (0, 0);
+            continue;
+        }
+        s.age[p] += 1;
+        if s.age[p] > STALE {
+            s.acc[p] = (0, 0);
+        }
+        s.acc[p] = (s.acc[p].0.saturating_add(m.dx), s.acc[p].1.saturating_add(m.dy));
     }
-    s.age += 1;
-    if s.age > STALE {
-        s.acc = (0, 0);
-    }
-    s.acc = (s.acc.0.saturating_add(m.dx), s.acc.1.saturating_add(m.dy));
 }
 
 /// Desde el C (src/level/port_mouse.h): lo que se ha movido el ratón desde la última vez, si el modo está puesto
-/// para el mando `pad` (solo el jugador 1).
+/// para el mando `pad` (0 el jugador 1, 1 el 2).
 #[no_mangle]
 pub unsafe extern "C" fn port_mouse_look(pad: i32, dx: *mut i32, dy: *mut i32) -> i32 {
     let s = state();
-    if pad != 0 || !s.on {
+    let p = pad as usize;
+    if p > 1 || !s.on[p] {
         return 0;
     }
-    *dx = s.acc.0;
-    *dy = s.acc.1;
-    s.acc = (0, 0);
-    s.age = 0;
+    *dx = s.acc[p].0;
+    *dy = s.acc[p].1;
+    s.acc[p] = (0, 0);
+    s.age[p] = 0;
     1
 }

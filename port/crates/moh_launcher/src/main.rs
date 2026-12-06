@@ -1,0 +1,446 @@
+//! El lanzador de la carpeta portátil (tools/portable.ps1): elige cómo jugar y arranca `moh.exe`, que está a su lado,
+//! con las variables de entorno de port/README.md. Recuerda lo elegido en `lanzador.ini`, junto a él.
+//!
+//! - En un PC: uno o dos jugadores (el segundo con su mando o sus teclas).
+//! - Crear partida en red (`MOH_HOST`): este PC es el jugador 1 y espera en un puerto; el lanzador enseña su IP.
+//! - Unirse (`MOH_JOIN`): la IP y el puerto del que ha creado la partida.
+//!
+//! `--jugar` arranca enseguida con lo guardado (para un acceso directo).
+//!
+//! Mientras `moh.exe` espera al otro jugador no tiene ventana, así que el lanzador sigue abierto y enseña lo último que
+//! `moh.log` dice de la red; al cerrarse el juego, dice por qué.
+#![windows_subsystem = "windows"]
+
+use eframe::egui;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::time::Duration;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Local,
+    Host,
+    Join,
+}
+
+struct Settings {
+    mode: Mode,
+    host_port: String,
+    join_ip: String,
+    join_port: String,
+    delay: u32,
+    mouse: bool,
+    sens: f32,
+    invert: bool,
+    wide: bool,
+    perspective: bool,
+    scale: u32,
+    soft: bool,
+    /// Ruta del `.bin`, si no es el que hay en la carpeta.
+    disc: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            mode: Mode::Local,
+            host_port: "7777".into(),
+            join_ip: String::new(),
+            join_port: "7777".into(),
+            delay: 4,
+            mouse: false,
+            sens: 1.0,
+            invert: false,
+            wide: false,
+            perspective: false,
+            scale: 4,
+            soft: false,
+            disc: String::new(),
+        }
+    }
+}
+
+impl Settings {
+    fn load(path: &Path) -> Settings {
+        let mut s = Settings::default();
+        let Ok(text) = std::fs::read_to_string(path) else { return s };
+        for line in text.lines() {
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let (k, v) = (k.trim(), v.trim());
+            let b = v == "1";
+            match k {
+                "modo" => {
+                    s.mode = match v {
+                        "crear" => Mode::Host,
+                        "unirse" => Mode::Join,
+                        _ => Mode::Local,
+                    }
+                }
+                "puerto" => s.host_port = v.into(),
+                "ip" => s.join_ip = v.into(),
+                "puerto_otro" => s.join_port = v.into(),
+                "retardo" => s.delay = v.parse().unwrap_or(4),
+                "raton" => s.mouse = b,
+                "sensibilidad" => s.sens = v.parse().unwrap_or(1.0),
+                "invertir" => s.invert = b,
+                "panoramico" => s.wide = b,
+                "perspectiva" => s.perspective = b,
+                "escala" => s.scale = v.parse().unwrap_or(4),
+                "software" => s.soft = b,
+                "disco" => s.disc = v.into(),
+                _ => {}
+            }
+        }
+        s
+    }
+
+    fn save(&self, path: &Path) {
+        let mode = match self.mode {
+            Mode::Local => "local",
+            Mode::Host => "crear",
+            Mode::Join => "unirse",
+        };
+        let b = |x: bool| if x { "1" } else { "0" };
+        let text = format!(
+            "modo={mode}\npuerto={}\nip={}\npuerto_otro={}\nretardo={}\nraton={}\nsensibilidad={}\ninvertir={}\n\
+             panoramico={}\nperspectiva={}\nescala={}\nsoftware={}\ndisco={}\n",
+            self.host_port,
+            self.join_ip,
+            self.join_port,
+            self.delay,
+            b(self.mouse),
+            self.sens,
+            b(self.invert),
+            b(self.wide),
+            b(self.perspective),
+            self.scale,
+            b(self.soft),
+            self.disc
+        );
+        let _ = std::fs::write(path, text);
+    }
+}
+
+/// La IP de este PC en la red local: la de la interfaz por la que saldría un paquete a Internet (`connect` en UDP no
+/// manda nada, solo elige la ruta).
+fn local_ip() -> Option<String> {
+    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("192.0.2.1:9").ok()?;
+    let ip = s.local_addr().ok()?.ip();
+    (!ip.is_unspecified()).then(|| ip.to_string())
+}
+
+/// La imagen del disco que usará el juego: la elegida o el primer `.bin` de la carpeta (como hace moh.exe).
+fn find_disc(dir: &Path, chosen: &str) -> Option<PathBuf> {
+    if !chosen.is_empty() {
+        let p = PathBuf::from(chosen);
+        return p.is_file().then_some(p);
+    }
+    let mut bins: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("bin")))
+        .collect();
+    bins.sort();
+    bins.into_iter().next()
+}
+
+struct App {
+    dir: PathBuf,
+    s: Settings,
+    child: Option<Child>,
+    /// Lo último que ha dicho moh.log de la red mientras el juego está en marcha, o cómo acabó.
+    status: String,
+    status_bad: bool,
+    ip: Option<String>,
+}
+
+impl App {
+    fn ini(&self) -> PathBuf {
+        self.dir.join("lanzador.ini")
+    }
+
+    fn log_path(&self) -> PathBuf {
+        self.dir.join("moh.log")
+    }
+
+    /// La última línea de moh.log que habla de la red.
+    fn last_net_line(&self) -> Option<String> {
+        let log = std::fs::read(self.log_path()).ok()?;
+        let text = String::from_utf8_lossy(&log);
+        text.lines().rev().find_map(|l| l.strip_prefix("red: ").map(str::to_string))
+    }
+
+    fn launch(&mut self) {
+        self.s.save(&self.ini());
+        let exe = self.dir.join("moh.exe");
+        if !exe.is_file() {
+            self.set_status("No encuentro moh.exe junto al lanzador.", true);
+            return;
+        }
+        let mut cmd = Command::new(&exe);
+        cmd.current_dir(&self.dir);
+        for (k, _) in std::env::vars() {
+            if k.starts_with("MOH_") {
+                cmd.env_remove(k);
+            }
+        }
+        let s = &self.s;
+        match s.mode {
+            Mode::Local => {}
+            Mode::Host => {
+                cmd.env("MOH_HOST", s.host_port.trim()).env("MOH_NET_DELAY", s.delay.to_string());
+            }
+            Mode::Join => {
+                let ip = s.join_ip.trim();
+                if ip.is_empty() {
+                    self.set_status("Pon la IP del que ha creado la partida.", true);
+                    return;
+                }
+                cmd.env("MOH_JOIN", format!("{ip}:{}", s.join_port.trim()));
+            }
+        }
+        if s.mouse {
+            cmd.env("MOH_MOUSE", "1").env("MOH_MOUSE_SENS", format!("{}", s.sens));
+            if s.invert {
+                cmd.env("MOH_MOUSE_INVERT", "1");
+            }
+        }
+        // En red, lo que cambia el juego (el panorámico) lo decide el anfitrión.
+        if s.wide && s.mode != Mode::Join {
+            cmd.env("MOH_WIDE", "1");
+        }
+        if s.perspective {
+            cmd.env("MOH_PERSPECTIVE", "1");
+        }
+        if s.scale != 4 {
+            cmd.env("MOH_SCALE", s.scale.to_string());
+        }
+        if s.soft {
+            cmd.env("MOH_RENDER", "soft");
+        }
+        if !s.disc.is_empty() {
+            cmd.env("MOH_DISC", &s.disc);
+        }
+        match cmd.spawn() {
+            Ok(c) => {
+                self.child = Some(c);
+                let msg = match s.mode {
+                    Mode::Local => "En marcha.",
+                    Mode::Host => "Esperando a que se una el otro jugador…",
+                    Mode::Join => "Conectando…",
+                };
+                self.set_status(msg, false);
+            }
+            Err(e) => self.set_status(&format!("No puedo arrancar moh.exe: {e}"), true),
+        }
+    }
+
+    fn set_status(&mut self, msg: &str, bad: bool) {
+        self.status = msg.to_string();
+        self.status_bad = bad;
+    }
+
+    /// Mira si el juego sigue en marcha y qué dice de la red.
+    fn poll(&mut self) {
+        let Some(child) = self.child.as_mut() else { return };
+        match child.try_wait() {
+            Ok(None) => {
+                if self.s.mode != Mode::Local {
+                    if let Some(l) = self.last_net_line() {
+                        self.status = l;
+                        self.status_bad = false;
+                    }
+                }
+            }
+            Ok(Some(code)) => {
+                self.child = None;
+                let net = self.last_net_line().unwrap_or_default();
+                match code.code() {
+                    Some(0) if net.contains("ha salido") => self.set_status("El otro jugador ha salido.", false),
+                    Some(0) => self.set_status("La partida ha terminado.", false),
+                    Some(2) => self.set_status(&format!("No se pudo empezar: {net}"), true),
+                    Some(4) => self.set_status("El otro jugador dejó de contestar.", true),
+                    Some(c) => self.set_status(&format!("El juego se cerró con el código {c} (mira moh.log)."), true),
+                    None => self.set_status("El juego se cerró.", true),
+                }
+            }
+            Err(e) => {
+                self.child = None;
+                self.set_status(&format!("No sé qué ha pasado con el juego: {e}"), true);
+            }
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll();
+        if self.child.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(300));
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let running = self.child.is_some();
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.heading("Medal of Honor");
+            ui.label("Puerto nativo para Windows");
+            ui.add_space(8.0);
+
+            ui.add_enabled_ui(!running, |ui| {
+                ui.group(|ui| {
+                    ui.set_width(ui.available_width());
+                    ui.strong("Cómo jugar");
+                    ui.radio_value(&mut self.s.mode, Mode::Local, "En este PC (uno o dos jugadores)");
+                    ui.radio_value(&mut self.s.mode, Mode::Host, "Crear partida en red (eres el jugador 1)");
+                    ui.radio_value(&mut self.s.mode, Mode::Join, "Unirse a una partida en red (jugador 2)");
+                    ui.add_space(4.0);
+                    match self.s.mode {
+                        Mode::Local => {
+                            ui.label("El jugador 2 usa el segundo mando, o las teclas I J K L, N, M, H, U, Y.");
+                        }
+                        Mode::Host => {
+                            egui::Grid::new("host").num_columns(2).show(ui, |ui| {
+                                ui.label("Puerto:");
+                                ui.add(egui::TextEdit::singleline(&mut self.s.host_port).desired_width(80.0));
+                                ui.end_row();
+                                ui.label("Tu IP en la red local:");
+                                ui.horizontal(|ui| {
+                                    let ip = self.ip.clone().unwrap_or_else(|| "?".into());
+                                    ui.monospace(&ip);
+                                    if ui.small_button("Copiar").clicked() {
+                                        ctx.copy_text(format!("{ip}:{}", self.s.host_port.trim()));
+                                    }
+                                });
+                                ui.end_row();
+                                ui.label("Retardo de los mandos:");
+                                ui.add(egui::Slider::new(&mut self.s.delay, 2..=12).suffix(" retrazados"));
+                                ui.end_row();
+                            });
+                            ui.label(format!(
+                                "≈ {} ms. Súbelo si el juego se para a esperar al otro (más distancia, más retardo).",
+                                self.s.delay * 1000 / 60
+                            ));
+                            ui.label(
+                                "Por Internet: el otro usa tu IP pública, y tienes que abrir el puerto (TCP y UDP) \
+                                 en tu router. Windows puede preguntar si dejas pasar al juego por el cortafuegos: sí.",
+                            );
+                            ui.label("Tú eliges en los menús: entra en MULTIPLAYER cuando el otro se haya unido.");
+                        }
+                        Mode::Join => {
+                            egui::Grid::new("join").num_columns(2).show(ui, |ui| {
+                                ui.label("IP del otro:");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.s.join_ip)
+                                        .hint_text("192.168.1.20")
+                                        .desired_width(180.0),
+                                );
+                                ui.end_row();
+                                ui.label("Puerto:");
+                                ui.add(egui::TextEdit::singleline(&mut self.s.join_port).desired_width(80.0));
+                                ui.end_row();
+                            });
+                            ui.label("Los dos necesitáis esta misma carpeta (el mismo juego y el mismo disco).");
+                            ui.label("El panorámico y el retardo los elige el que crea la partida.");
+                        }
+                    }
+                });
+
+                ui.add_space(6.0);
+                egui::CollapsingHeader::new("Opciones").default_open(true).show(ui, |ui| {
+                    ui.checkbox(&mut self.s.mouse, "Ratón y teclado (W A S D, el ratón apunta; F2 lo quita)");
+                    if self.s.mouse {
+                        ui.horizontal(|ui| {
+                            ui.add_space(20.0);
+                            ui.label("Sensibilidad:");
+                            ui.add(egui::Slider::new(&mut self.s.sens, 0.2..=4.0).fixed_decimals(1));
+                            ui.checkbox(&mut self.s.invert, "Invertir");
+                        });
+                    }
+                    ui.add_enabled(
+                        self.s.mode != Mode::Join,
+                        egui::Checkbox::new(&mut self.s.wide, "Panorámico 16:9 en las misiones"),
+                    );
+                    ui.checkbox(&mut self.s.perspective, "Texturas con corrección de perspectiva");
+                    ui.horizontal(|ui| {
+                        ui.add_enabled_ui(!self.s.soft, |ui| {
+                            ui.label("Resolución:");
+                            ui.add(egui::Slider::new(&mut self.s.scale, 1..=8).prefix("×"));
+                        });
+                        ui.checkbox(&mut self.s.soft, "Como la consola (sin GPU)");
+                    });
+                });
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("Disco:");
+                    match find_disc(&self.dir, &self.s.disc) {
+                        Some(p) => {
+                            ui.label(p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                        }
+                        None => {
+                            ui.colored_label(ui.visuals().error_fg_color, "no hay ningún .bin en la carpeta");
+                        }
+                    }
+                    if ui.small_button("Elegir…").clicked() {
+                        if let Some(p) = rfd::FileDialog::new()
+                            .set_title("La imagen del disco (.bin)")
+                            .add_filter("Imagen del CD", &["bin"])
+                            .pick_file()
+                        {
+                            self.s.disc = p.to_string_lossy().into_owned();
+                            self.s.save(&self.ini());
+                        }
+                    }
+                    if !self.s.disc.is_empty() && ui.small_button("El de la carpeta").clicked() {
+                        self.s.disc.clear();
+                    }
+                });
+            });
+
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if running {
+                    if ui.add_sized([140.0, 32.0], egui::Button::new("Cerrar el juego")).clicked() {
+                        if let Some(c) = self.child.as_mut() {
+                            let _ = c.kill();
+                        }
+                    }
+                } else if ui.add_sized([140.0, 32.0], egui::Button::new(egui::RichText::new("Jugar").strong())).clicked() {
+                    self.launch();
+                }
+                if ui.button("Ver moh.log").clicked() {
+                    let _ = Command::new("notepad").arg(self.log_path()).spawn();
+                }
+            });
+            if !self.status.is_empty() {
+                ui.add_space(6.0);
+                if self.status_bad {
+                    ui.colored_label(ui.visuals().error_fg_color, &self.status);
+                } else {
+                    ui.label(&self.status);
+                }
+            }
+        });
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.s.save(&self.ini());
+    }
+}
+
+fn main() -> eframe::Result {
+    let dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
+    let s = Settings::load(&dir.join("lanzador.ini"));
+    let mut app = App { dir, s, child: None, status: String::new(), status_bad: false, ip: local_ip() };
+    if std::env::args().any(|a| a == "--jugar") {
+        app.launch();
+    }
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_inner_size([520.0, 620.0]).with_title("Medal of Honor — lanzador"),
+        ..Default::default()
+    };
+    eframe::run_native("Medal of Honor — lanzador", options, Box::new(|_cc| Ok(Box::new(app))))
+}

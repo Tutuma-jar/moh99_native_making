@@ -26,8 +26,9 @@
 //! Formato (todo en little endian): `MOHREP\0\0`, versión (u32), huella del juego (u64, `exe_hash`), nombres de las regiones (u32 cuántas; cada una, u8
 //! longitud y bytes), variables de entorno (u32 cuántas; cada una, u16 longitud y bytes de nombre y de valor), la
 //! tarjeta (u32 longitud y bytes) y, por cada retrazado, los botones (u32: puerto 1 abajo, puerto 2 arriba), u8 de
-//! banderas (bit 0: mando 2 conectado; bit 1: modo ratón, mouse.rs), lo que se ha movido el ratón (i32 x, i32 y; desde
-//! la versión 3) y una huella u64 por región.
+//! banderas (bit 0: mando 2 conectado; bit 1: modo ratón del jugador 1, mouse.rs; bit 2: el del jugador 2), lo que se
+//! ha movido el ratón (i32 x, i32 y; desde la versión 3, del jugador 1; desde la 4, también del 2, que en red, net.rs,
+//! tiene el suyo) y una huella u64 por región.
 
 use std::io::{Read, Write};
 use std::ptr::addr_of_mut;
@@ -36,9 +37,9 @@ use std::sync::OnceLock;
 use crate::mouse::Mouse;
 
 const MAGIC: &[u8; 8] = b"MOHREP\0\0";
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 /// Variables de entorno que cambian lo que hace el juego y viajan con la grabación.
-const ENV: &[&str] = &["MOH_DEBUG", "MOH_AUTOWIN", "MOH_LEVEL", "MOH_WIDE"];
+pub const ENV: &[&str] = &["MOH_DEBUG", "MOH_AUTOWIN", "MOH_LEVEL", "MOH_WIDE"];
 
 extern "C" {
     static mut port_ov_main_start: u8;
@@ -100,7 +101,7 @@ pub fn hash(data: &[u8]) -> u64 {
 /// porque la memoria guarda punteros (y valores sacados de ellos, como la comprobación de las cabeceras del montón);
 /// moh.exe no lleva nada del motor (build.rs), así que un cambio en Rust no la cambia y las grabaciones se siguen
 /// comparando.
-fn exe_hash() -> u64 {
+pub fn exe_hash() -> u64 {
     std::env::current_exe().ok().and_then(|p| std::fs::read(p).ok()).map_or(0, |d| game_hash(d).unwrap_or(0))
 }
 
@@ -144,8 +145,8 @@ struct Recording {
     regions: Vec<String>,
     env: Vec<(String, String)>,
     card: Vec<u8>,
-    /// (botones, banderas, ratón, huellas) de cada retrazado.
-    frames: Vec<(u32, u8, (i32, i32), Vec<u64>)>,
+    /// (botones, banderas, ratón de cada jugador, huellas) de cada retrazado.
+    frames: Vec<(u32, u8, [(i32, i32); 2], Vec<u64>)>,
 }
 
 fn rd<const N: usize>(r: &mut impl Read) -> std::io::Result<[u8; N]> {
@@ -191,12 +192,19 @@ impl Recording {
         let n = u32::from_le_bytes(rd(r)?) as usize;
         let card = rd_bytes(r, n)?;
         let mut frames = Vec::new();
-        let mouse = if v >= 3 { 8 } else { 0 };
-        let size = 5 + mouse + 8 * regions.len();
+        let mice = match v {
+            ..=2 => 0,
+            3 => 1,
+            _ => 2,
+        };
+        let size = 5 + 8 * mice + 8 * regions.len();
         while r.len() >= size {
             let b = u32::from_le_bytes(rd(r)?);
             let f = rd::<1>(r)?[0];
-            let m = if mouse > 0 { (i32::from_le_bytes(rd(r)?), i32::from_le_bytes(rd(r)?)) } else { (0, 0) };
+            let mut m = [(0, 0); 2];
+            for mm in m.iter_mut().take(mice) {
+                *mm = (i32::from_le_bytes(rd(r)?), i32::from_le_bytes(rd(r)?));
+            }
             let h = (0..regions.len()).map(|_| rd(r).map(u64::from_le_bytes)).collect::<Result<_, _>>()?;
             frames.push((b, f, m, h));
         }
@@ -239,7 +247,8 @@ fn state() -> &'static mut State {
 
 static CARD: OnceLock<Option<Vec<u8>>> = OnceLock::new();
 
-/// La tarjeta con la que empezó la grabación que se está repitiendo (None si no se repite ninguna).
+/// La tarjeta con la que empieza el juego si no es la del archivo: la de la grabación que se está repitiendo o, en red, la
+/// del anfitrión (None si es la del archivo).
 pub fn card() -> Option<Vec<u8>> {
     CARD.get().cloned().flatten()
 }
@@ -307,7 +316,7 @@ pub fn init() {
             wr_str(&mut head, k, true);
             wr_str(&mut head, v, true);
         }
-        let img = crate::psx::card::image();
+        let img = crate::net::card().unwrap_or_else(crate::psx::card::image);
         head.extend_from_slice(&(img.len() as u32).to_le_bytes());
         head.extend_from_slice(&img);
         match std::fs::File::create(&path).and_then(|mut f| f.write_all(&head).map(|_| f)) {
@@ -320,7 +329,7 @@ pub fn init() {
     } else if std::env::var_os("MOH_HASH").is_some() || dump_at.is_some() {
         mode = Mode::Hash;
     }
-    let _ = CARD.set(card);
+    let _ = CARD.set(card.or_else(crate::net::card));
     unsafe { STATE = Some(State { mode, hashes: Vec::new(), tick: 0, dump_at }) };
 }
 
@@ -375,19 +384,33 @@ pub fn on_vsync(n: u32) {
     }
 }
 
-/// Los botones de este retrazado (puerto 1 en los 16 bits bajos, puerto 2 en los altos, y si hay mando 2): los que
-/// da el jugador, o los de la grabación si se está repitiendo una.
-pub fn input(buttons: u32, pad2: bool, mouse: Mouse) -> (u32, bool, Mouse) {
+/// La huella de toda la memoria del juego al principio de este retrazado (para comparar con el otro PC en red): la de
+/// las regiones que ya se ha calculado `on_vsync`, o la calcula.
+pub fn frame_hash() -> u64 {
+    let s = state();
+    let fold = |h: &mut dyn Iterator<Item = u64>| h.fold(0u64, |a, x| (a ^ x).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(17));
+    if matches!(s.mode, Mode::Off) {
+        fold(&mut regions().iter().map(|r| hash(r.1)))
+    } else {
+        fold(&mut s.hashes.iter().copied())
+    }
+}
+
+/// Los botones de este retrazado (puerto 1 en los 16 bits bajos, puerto 2 en los altos, si hay mando 2 y el ratón de
+/// cada jugador): los que dan los jugadores, o los de la grabación si se está repitiendo una.
+pub fn input(buttons: u32, pad2: bool, mice: [Mouse; 2]) -> (u32, bool, [Mouse; 2]) {
     let s = state();
     let n = s.tick;
     match &mut s.mode {
-        Mode::Off | Mode::Hash => (buttons, pad2, mouse),
+        Mode::Off | Mode::Hash => (buttons, pad2, mice),
         Mode::Record(f) => {
-            let mut e = Vec::with_capacity(13 + 8 * s.hashes.len());
+            let mut e = Vec::with_capacity(21 + 8 * s.hashes.len());
             e.extend_from_slice(&buttons.to_le_bytes());
-            e.push(pad2 as u8 | (mouse.on as u8) << 1);
-            e.extend_from_slice(&mouse.dx.to_le_bytes());
-            e.extend_from_slice(&mouse.dy.to_le_bytes());
+            e.push(pad2 as u8 | (mice[0].on as u8) << 1 | (mice[1].on as u8) << 2);
+            for m in &mice {
+                e.extend_from_slice(&m.dx.to_le_bytes());
+                e.extend_from_slice(&m.dy.to_le_bytes());
+            }
             for h in &s.hashes {
                 e.extend_from_slice(&h.to_le_bytes());
             }
@@ -395,10 +418,13 @@ pub fn input(buttons: u32, pad2: bool, mouse: Mouse) -> (u32, bool, Mouse) {
                 crate::log!("grabación: no se puede escribir: {err}");
                 s.mode = Mode::Off;
             }
-            (buttons, pad2, mouse)
+            (buttons, pad2, mice)
         }
         Mode::Replay(r) => match r.rec.frames.get(n as usize) {
-            Some(&(b, f, (dx, dy), _)) => (b, f & 1 != 0, Mouse { on: f & 2 != 0, dx, dy }),
+            Some(&(b, f, m, _)) => {
+                let mouse = |p: usize| Mouse { on: f & (2 << p) != 0, dx: m[p].0, dy: m[p].1 };
+                (b, f & 1 != 0, [mouse(0), mouse(1)])
+            }
             None => {
                 let total = r.rec.frames.len();
                 match r.first_diff {
@@ -414,7 +440,7 @@ pub fn input(buttons: u32, pad2: bool, mouse: Mouse) -> (u32, bool, Mouse) {
                     std::process::exit(code);
                 }
                 s.mode = Mode::Off;
-                (buttons, pad2, mouse)
+                (buttons, pad2, mice)
             }
         },
     }
