@@ -180,22 +180,40 @@ struct Spu {
 
 static mut SPU: Option<Spu> = None;
 
-/// Para los savestates (savestate.rs): toda la SPU, con su RAM, menos el audio ya mezclado que espera a la tarjeta de
-/// sonido (`out`), que no es del juego.
-pub struct Snap(Spu);
+/// Para los savestates (savestate.rs): toda la SPU menos el audio ya mezclado que espera a la tarjeta de sonido
+/// (`out`), que no es del juego. La RAM va aparte (`.1`) para copiarla sin pedir memoria nueva.
+pub struct Snap(Spu, Vec<u8>);
+
+/// La SPU sin su RAM ni lo mezclado (barata de copiar).
+fn regs(s: &mut Spu) -> Spu {
+    let ram = std::mem::take(&mut s.ram);
+    let out = std::mem::take(&mut s.out);
+    let r = s.clone();
+    s.ram = ram;
+    s.out = out;
+    r
+}
 
 pub fn save() -> Snap {
     let s = spu();
-    let out = std::mem::take(&mut s.out);
-    let snap = Snap(s.clone());
-    s.out = out;
-    snap
+    Snap(regs(s), s.ram.clone())
+}
+
+/// Como `save`, en una copia que ya existe (sin pedir memoria).
+pub fn save_into(snap: &mut Snap) {
+    let s = spu();
+    snap.0 = regs(s);
+    snap.1.clear();
+    snap.1.extend_from_slice(&s.ram);
 }
 
 pub fn load(snap: &Snap) {
     let s = spu();
+    let mut ram = std::mem::take(&mut s.ram);
     let out = std::mem::take(&mut s.out);
-    s.clone_from(&snap.0);
+    *s = snap.0.clone();
+    ram.copy_from_slice(&snap.1);
+    s.ram = ram;
     s.out = out;
 }
 
@@ -381,7 +399,10 @@ pub fn pump() {
     let n = (due - s.produced) as usize;
     s.produced = due;
     s.mix(n);
-    audio::submit(&s.out);
+    // Al rehacer retrazados (rollback) se mezcla igual (la SPU avanza y salta su IRQ), pero no suena: ya sonó.
+    if !crate::psx::sys::resim() {
+        audio::submit(&s.out);
+    }
     if std::mem::take(&mut s.irq_pending) {
         if let Some(cb) = s.irq_cb {
             cb();

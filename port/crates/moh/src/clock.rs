@@ -51,7 +51,7 @@ pub fn now() -> u64 {
 pub fn advance(samples: u64) {
     unsafe {
         NOW += samples;
-        if fast() {
+        if fast() || crate::psx::sys::resim() {
             return;
         }
         let real = Instant::now();

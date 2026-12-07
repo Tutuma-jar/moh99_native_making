@@ -100,6 +100,16 @@ Lo que impide hoy llegar a eso:
    - Predecir que el otro mantiene sus mandos, y re-simular sin dibujar al llegar los reales.
    - El transporte va detrás de un trait: UDP en nativo y WebSocket/WebRTC más adelante.
    - Un servidor de relé sin cabeza, para N jugadores y para entrar a mitad de partida.
+   - **Hecho, la primera parte** (2026-12-07): el rollback (`MOH_ROLLBACK=1`, net.rs y step.rs). Decisiones:
+     - solo se predice entre dos pasos del bucle; en las transiciones (VSync anidados) se espera, así que siempre
+       hay un savestate para volver;
+     - se guarda antes de cada retrazado par que usa mandos predichos (el primero que puede salir mal siempre es par),
+       sin la VRAM y reutilizando la memoria;
+     - la predicción es repetir los últimos mandos pares que llegaron (con el ratón incluido);
+     - las huellas en red y lo grabado son solo de retrazados confirmados, y sin la VRAM;
+     - retardo 2 retrazados, como mucho 16 por delante.
+     Falta: el transporte detrás de un trait y el servidor de relé (N jugadores, entrar a mitad de partida); el
+     lanzador aún no tiene la opción.
 5. **Capa de plataforma y build wasm32:**
    - elegir las funciones al enlazar en vez de los `jmp` de graft.rs;
    - prefijos en compilación en vez de objcopy;

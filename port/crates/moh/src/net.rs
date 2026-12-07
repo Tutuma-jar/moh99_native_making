@@ -33,6 +33,13 @@
 //!   desincronización se detecta.
 //!
 //! Con `MOH_RECORD` cada PC graba la partida (la misma en los dos), que luego se repite sin red.
+//!
+//! **Rollback** (`MOH_ROLLBACK=1` en el anfitrión, fase 7): en la partida, en vez de esperar los mandos del otro, cada
+//! PC sigue con los que predice (los últimos que llegaron) y, cuando llegan los de verdad y no coinciden, vuelve al
+//! savestate del primer retrazado equivocado y rehace hasta el presente sin pintar ni sonar (step.rs). Solo se predice
+//! entre dos pasos del bucle (donde se puede guardar); en las transiciones (cargar, vida nueva) se espera como siempre.
+//! Como mucho se va `MAX_PREDICT` retrazados por delante de lo que ha llegado; más, se espera. Las huellas que se
+//! comparan y lo que se graba son solo de retrazados ya confirmados, y la huella deja fuera la VRAM.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{ErrorKind, Read, Write};
@@ -45,7 +52,7 @@ use crate::mouse::Mouse;
 
 const MAGIC: &[u8; 8] = b"MOHNET\0\0";
 /// Versión del protocolo: los dos tienen que hablar la misma.
-const PROTO: u32 = 2;
+const PROTO: u32 = 3;
 /// Cada cuántos retrazados se compara la huella de la memoria (calcularla cuesta 1-2 ms).
 const HASH_EVERY: u32 = 8;
 /// Mandos como mucho en un paquete.
@@ -72,8 +79,12 @@ const MIN_DELAY: u32 = 4;
 const VSYNC_MS: f32 = 1000.0 / 60.0;
 /// Bytes de un mando en el paquete: botones u16, banderas u8 (bit 0: modo ratón), ratón i32 x, i32 y.
 const INPUT_SIZE: usize = 11;
+/// Con rollback: retrazados que se puede ir por delante de los mandos del otro que han llegado.
+const MAX_PREDICT: usize = 16;
+/// Con rollback: el retardo si el anfitrión no fija otro (un fotograma del juego).
+const ROLLBACK_DELAY: u32 = 2;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 struct Input {
     buttons: u16,
     mouse: Mouse,
@@ -139,6 +150,19 @@ struct Net {
     tcp_buf: Vec<u8>,
     /// Las IPs de este PC y del otro, para enseñarlas.
     ips: [String; 2],
+    /// Con rollback (lo decide el anfitrión).
+    rollback: bool,
+    /// Los mandos del otro que se han predicho, por retrazado, hasta que llegan los de verdad.
+    pred: HashMap<u32, Input>,
+    /// El primer retrazado predicho mal: hay que volver a él (step.rs).
+    rollback_to: Option<u32>,
+    /// Huellas tomadas con mandos aún sin confirmar: se mandan cuando ya no pueden cambiar.
+    tent: std::collections::BTreeMap<u32, u64>,
+    /// Vueltas atrás: cuántas, retrazados rehechos, la más honda y el tiempo.
+    rollbacks: u32,
+    resim_frames: u64,
+    max_depth: u32,
+    rb_time: Duration,
 }
 
 /// El saludo del anfitrión, que se hace en otro hilo mientras la ventana enseña la sala de espera (`wait_peer`).
@@ -383,6 +407,14 @@ fn connect(sock: UdpSocket, player: usize, delay: u32, token: u64, tcp: TcpStrea
             tcp,
             tcp_buf: Vec::new(),
             ips,
+            rollback: player == 0 && std::env::var("MOH_ROLLBACK").is_ok_and(|v| v != "0"),
+            pred: HashMap::new(),
+            rollback_to: None,
+            tent: Default::default(),
+            rollbacks: 0,
+            resim_frames: 0,
+            max_depth: 0,
+            rb_time: Duration::ZERO,
         });
     }
 }
@@ -667,10 +699,12 @@ impl Net {
                 if let Some(d) = c.u32() {
                     if !self.delay_set && self.frame == 0 && self.player == 1 {
                         self.set_delay(d.clamp(1, 30));
+                        self.rollback = c.u8() == Some(1);
                         self.delay_set = true;
                         crate::log!(
-                            "red: retardo {d} retrazados (≈ {:.0} ms), elegido por el anfitrión",
-                            d as f32 * VSYNC_MS
+                            "red: retardo {d} retrazados (≈ {:.0} ms), elegido por el anfitrión{}",
+                            d as f32 * VSYNC_MS,
+                            if self.rollback { ", con rollback" } else { "" }
                         );
                     }
                     self.send_raw(vec![DELAY_ACK]);
@@ -718,7 +752,13 @@ impl Net {
                     }
                     self.peer_ack = self.peer_ack.max(ack.min(self.local.len() as u32));
                     for (i, input) in inputs.into_iter().enumerate() {
-                        if first + i as u32 == self.remote.len() as u32 {
+                        let f = first + i as u32;
+                        if f == self.remote.len() as u32 {
+                            if let Some(p) = self.pred.remove(&f) {
+                                if p != input {
+                                    self.rollback_to = Some(self.rollback_to.map_or(f, |m| m.min(f)));
+                                }
+                            }
                             self.remote.push(input);
                         }
                     }
@@ -736,6 +776,47 @@ impl Net {
             }
             _ => {}
         }
+    }
+
+    /// Con rollback: los mandos del otro que se suponen para el retrazado `f` (aún no han llegado): los últimos que
+    /// llegaron de un retrazado par; en los impares, sin movimiento del ratón (como hace el otro).
+    fn predict(&self, f: u32) -> Input {
+        let n = self.remote.len();
+        let e = if n == 0 { Input::default() } else { self.remote[(n - 1) & !1] };
+        if f % 2 == 1 {
+            Input { buttons: e.buttons, mouse: Mouse { on: e.mouse.on, dx: 0, dy: 0 } }
+        } else {
+            e
+        }
+    }
+
+    /// El mando del otro para el retrazado `f`: el que llegó o, si no, el predicho (que se apunta para comparar).
+    fn remote_or_predict(&mut self, f: u32) -> Input {
+        if (f as usize) < self.remote.len() {
+            return self.remote[f as usize];
+        }
+        let p = self.predict(f);
+        self.pred.insert(f, p);
+        p
+    }
+
+    /// Con rollback: hasta dónde ya no puede cambiar nada (los mandos de antes han llegado y no hay que volver atrás
+    /// antes): manda las huellas tomadas hasta ahí y escribe lo grabado.
+    fn settle(&mut self) {
+        let limit = (self.remote.len() as u32).min(self.rollback_to.unwrap_or(u32::MAX));
+        while let Some(e) = self.tent.first_entry() {
+            if *e.key() > limit {
+                break;
+            }
+            let (f, h) = e.remove_entry();
+            self.local_hash.insert(f, h);
+            self.recent.push_back((f, h));
+            if self.recent.len() > SEND_HASHES {
+                self.recent.pop_front();
+            }
+            self.compare(f);
+        }
+        crate::replay::flush(limit);
     }
 
     /// Compara la huella del retrazado `f` si ya están las dos.
@@ -882,6 +963,10 @@ fn agree_delay(s: &mut Net) {
     }
     let d = match s.fixed_delay {
         Some(d) => d,
+        None if s.rollback => {
+            crate::log!("red: con rollback; retardo {ROLLBACK_DELAY} retrazados");
+            ROLLBACK_DELAY
+        }
         None => {
             // 16 pings, uno cada 10 ms, y hasta medio segundo para las respuestas.
             let t0 = Instant::now();
@@ -925,6 +1010,7 @@ fn agree_delay(s: &mut Net) {
         if s.last_send.elapsed() >= RESEND {
             let mut p = vec![DELAY];
             p.extend_from_slice(&d.to_le_bytes());
+            p.push(s.rollback as u8);
             s.send_raw(p);
             s.last_send = Instant::now();
         }
@@ -937,7 +1023,8 @@ fn agree_delay(s: &mut Net) {
 /// Al principio de cada retrazado (`n`: los que ya han pasado), después de replay::on_vsync.
 pub fn on_vsync(n: u32) {
     let Some(s) = net() else { return };
-    if s.test_desync == Some(n) {
+    let resim = crate::psx::sys::resim();
+    if s.test_desync == Some(n) && !resim {
         // El último byte de la RAM del juego (el final del montón, que no se usa).
         let ram = crate::overlay::ram();
         unsafe { *(ram.as_ptr().add(ram.len() - 1) as *mut u8) ^= 0x5A };
@@ -947,12 +1034,20 @@ pub fn on_vsync(n: u32) {
         return;
     }
     let h = crate::replay::frame_hash();
-    s.local_hash.insert(n, h);
-    s.recent.push_back((n, h));
-    if s.recent.len() > SEND_HASHES {
-        s.recent.pop_front();
+    if s.rollback {
+        // Puede que haya que rehacer este retrazado: se manda cuando ya no pueda cambiar (`settle`).
+        s.tent.insert(n, h);
+    } else {
+        s.local_hash.insert(n, h);
+        s.recent.push_back((n, h));
+        if s.recent.len() > SEND_HASHES {
+            s.recent.pop_front();
+        }
+        s.compare(n);
     }
-    s.compare(n);
+    if resim {
+        return;
+    }
     // Lo ya comparado o demasiado viejo se olvida.
     let old = n.saturating_sub(600);
     s.local_hash.retain(|&f, _| f >= old);
@@ -971,6 +1066,63 @@ pub fn on_vsync(n: u32) {
             s.slowed.as_millis(),
             if s.desync.is_some() { ", DESINCRONIZADA" } else { "" }
         );
+        if s.rollback {
+            crate::log!(
+                "red: rollback: {} vueltas atrás, {} retrazados rehechos (la más honda, {}), {:.2} ms de media",
+                s.rollbacks,
+                s.resim_frames,
+                s.max_depth,
+                s.rb_time.as_secs_f64() * 1000.0 / s.rollbacks.max(1) as f64
+            );
+        }
+    }
+}
+
+// --- Para el rollback (step.rs).
+
+/// La partida va con rollback.
+pub fn rollback_active() -> bool {
+    net().is_some_and(|s| s.rollback)
+}
+
+/// Al rehacer: el retrazado en curso ya se jugó una vez (sus mandos se saben) y no es uno nuevo.
+pub fn resim_frame() -> bool {
+    net().is_some_and(|s| crate::psx::sys::vsync_count().wrapping_sub(1) < s.frame)
+}
+
+/// Lee lo que ha llegado y, si hay que volver atrás, a qué retrazado (y lo olvida).
+pub fn poll_rollback() -> Option<u32> {
+    let s = net()?;
+    s.poll();
+    let m = s.rollback_to.take()?;
+    (m < s.frame).then_some(m)
+}
+
+/// Mandos del otro que han llegado: antes de esto no hay que volver nunca.
+pub fn confirmed() -> u32 {
+    net().map_or(0, |s| s.remote.len() as u32)
+}
+
+/// Hay que guardar la partida antes del retrazado `f`: usará mandos predichos y puede haber que volver a él (los
+/// mandos solo cambian en los pares, así que el primero que puede salir mal siempre es par).
+pub fn needs_save(f: u32) -> bool {
+    net().is_some_and(|s| s.rollback && f % 2 == 0 && f as usize >= s.remote.len())
+}
+
+/// Una vuelta atrás de `depth` retrazados que ha tardado `t`.
+pub fn note_rollback(depth: u32, t: Duration) {
+    if let Some(s) = net() {
+        s.rollbacks += 1;
+        s.resim_frames += depth as u64;
+        s.max_depth = s.max_depth.max(depth);
+        s.rb_time += t;
+    }
+}
+
+/// Entre dos pasos, después de volver atrás si hacía falta: manda lo que ya no puede cambiar.
+pub fn settle() {
+    if let Some(s) = net().filter(|s| s.rollback) {
+        s.settle();
     }
 }
 
@@ -979,6 +1131,17 @@ pub fn on_vsync(n: u32) {
 /// (atendiendo la ventana con `pump`, que dice si sigue abierta).
 pub fn input(buttons: u16, mouse: Mouse, pump: &mut dyn FnMut() -> bool) -> (u32, [Mouse; 2]) {
     let s = net().expect("net::input sin red");
+    let compose = |s: &Net, me: Input, other: Input| {
+        let (p1, p2) = if s.player == 0 { (me, other) } else { (other, me) };
+        (p1.buttons as u32 | (p2.buttons as u32) << 16, [p1.mouse, p2.mouse])
+    };
+    // Rehaciendo (rollback): los mandos de este PC ya están y los del otro, o han llegado o se vuelven a predecir.
+    let f = crate::psx::sys::vsync_count().wrapping_sub(1);
+    if crate::psx::sys::resim() && f < s.frame {
+        let me = s.local[f as usize];
+        let other = s.remote_or_predict(f);
+        return compose(s, me, other);
+    }
     let n = s.frame as usize;
     s.frame += 1;
     // Los mandos solo cambian en los retrazados pares (el juego los lee a 30 por segundo): en los impares se repite el
@@ -1003,13 +1166,17 @@ pub fn input(buttons: u16, mouse: Mouse, pump: &mut dyn FnMut() -> bool) -> (u32
         let prev = s.remote[n - 1];
         s.remote.push(Input { buttons: prev.buttons, mouse: Mouse { on: prev.mouse.on, dx: 0, dy: 0 } });
     }
-    if s.remote.len() <= n {
+    // Con rollback, entre dos pasos se sigue con lo predicho mientras no se vaya demasiado por delante; si no (o en una
+    // transición), se espera a lo del otro.
+    let can_predict = s.rollback && crate::step::at_boundary();
+    let missing = |s: &Net| if can_predict { s.remote.len() + MAX_PREDICT <= n } else { s.remote.len() <= n };
+    if missing(s) {
         WAITING.store(true, Ordering::Relaxed);
         let t0 = Instant::now();
         let mut last_pump = t0;
         let mut said = Duration::ZERO;
         let mut faded = false;
-        while s.remote.len() <= n {
+        while missing(s) {
             std::thread::sleep(Duration::from_millis(1));
             // La cola de sonido se acaba: que se apague suave en vez de cortarse en seco.
             if !faded && t0.elapsed() >= Duration::from_millis(100) {
@@ -1054,7 +1221,10 @@ pub fn input(buttons: u16, mouse: Mouse, pump: &mut dyn FnMut() -> bool) -> (u32
         crate::clock::forgive(d);
         s.slowed += d;
     }
-    let (me, other) = (s.local[n], s.remote[n]);
-    let (p1, p2) = if s.player == 0 { (me, other) } else { (other, me) };
-    (p1.buttons as u32 | (p2.buttons as u32) << 16, [p1.mouse, p2.mouse])
+    let me = s.local[n];
+    let other = s.remote_or_predict(n as u32);
+    if s.rollback && !can_predict {
+        s.settle();
+    }
+    compose(s, me, other)
 }

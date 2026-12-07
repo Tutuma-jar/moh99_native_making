@@ -244,6 +244,14 @@ pub fn present() {
     WINDOW.with(|cell| {
         let mut cell = cell.borrow_mut();
         let Some(st) = cell.as_mut() else { return };
+        // Al rehacer un retrazado (rollback) ni se enseña ni se lee la entrada: los mandos ya se saben (net.rs).
+        if crate::psx::sys::resim() && crate::net::resim_frame() {
+            let (b, mice) = crate::net::input(0, crate::mouse::Mouse::default(), &mut || true);
+            let (b, _, mice) = crate::replay::input(b, true, mice);
+            crate::mouse::apply(mice);
+            crate::psx::pad::update(b as u16, Some((b >> 16) as u16));
+            return;
+        }
         show(st, None);
         input(st);
     });

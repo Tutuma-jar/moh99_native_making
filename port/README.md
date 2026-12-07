@@ -158,6 +158,15 @@ $env:MOH_JOIN="192.168.1.20:7777"; .\target\i686-pc-windows-msvc\release\moh.exe
   - cada paquete lleva el retrazado y la hora de quien lo manda: cada PC sabe cuánto va por delante del otro, y el
     que va por delante se frena 1-2 ms por retrazado hasta igualarse, en vez de toparse con una espera entera;
   - si aun así hay que esperar más de 100 ms, el sonido se apaga suave en vez de cortarse en seco.
+- **Rollback** (`MOH_ROLLBACK=1` en el anfitrión; el otro lo recibe en el saludo): en la partida no se espera a los
+  mandos del otro. Cada PC sigue con los que predice (los últimos que llegaron) y, cuando llegan los de verdad y no
+  coinciden, vuelve al savestate del primer retrazado equivocado y rehace hasta el presente sin pintar, presentar ni
+  sonar (`src/step.rs`, `Rollback`). El retardo baja a 2 retrazados (un fotograma del juego; `MOH_NET_DELAY` lo
+  cambia). Solo se predice entre dos pasos del bucle, que es donde se puede guardar; en las transiciones (cargar, vida
+  nueva) y fuera de la partida se espera como en el lockstep, y tampoco se va más de 16 retrazados por delante de lo
+  que ha llegado. Las huellas que se comparan y lo que se graba son solo de retrazados ya confirmados, y la huella deja
+  fuera la VRAM (lo grabado lleva 0 en su lugar, y al repetir no se compara). Cada 1200 retrazados, moh.log dice
+  cuántas vueltas atrás ha habido, cuántos retrazados se han rehecho y lo que tardan.
 
   `moh.log` apunta cada 1 200 retrazados las esperas, la ida y vuelta, el retardo, cuánto va por delante y cuánto se
   ha frenado, y cada espera de más de 100 ms. Con 40 ms de retardo en cada sentido y un 5 % de paquetes perdidos,
@@ -394,6 +403,13 @@ Paso 2 hecho: simular sin pintar (`gpu::set_nodraw`, `MOH_NODRAW`). El juego no 
 GPU no pinte las primitivas; todo el C corre igual (tablas de ordenación, poses, lo que se ve). Repetida la misma
 grabación sin pintar ni un fotograma, todas las huellas salen iguales menos la VRAM, y cada retrazado cuesta 0,4-0,6 ms
 en vez de 6-7 (un fotograma del juego, unos 1,2 ms). Al volver a pintar, la imagen vuelve en un par de fotogramas.
+Paso 4, primera parte, hecha: rollback en red (arriba). Probado con dos procesos en un PC y los dos jugadores
+cambiando de mandos sin parar: con 40 ms de retardo y un 5 % de pérdidas en cada sentido, unas 25 vueltas atrás cada
+1200 retrazados (de 2-5 retrazados, 4-5 ms cada una), 2-3 esperas en vez de muchas, con 2 retrazados de retardo en
+vez de 6; con 100 ms en cada sentido (220 ms de ida y vuelta), sin desincronizarse, vueltas de hasta 9 retrazados
+(unos 16 ms). Las grabaciones de los dos salen iguales y se repiten sin red con todas las huellas iguales; la
+desincronización provocada se detecta en los dos. El lockstep sin rollback sigue igual. Falta: el transporte detrás
+de un trait y el servidor de relé.
 Paso 3 hecho: savestates en memoria (`src/savestate.rs`): las regiones de la memoria del juego (6,2 MB con la RAM de
 sonido) y lo que el juego nota del motor (la SPU, la GPU, el GTE, el reloj, los retrazados, el CD, el flujo, el ratón
 y la fase del bucle por pasos), entre dos pasos del bucle. Repitiendo la grabación y volviendo 20 retrazados atrás cada

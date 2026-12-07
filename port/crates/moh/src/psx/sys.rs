@@ -8,6 +8,17 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 static TICKS: AtomicU32 = AtomicU32::new(0);
 
+/// Se están rehaciendo retrazados (rollback, step.rs): no se presenta, no suena y no se espera al tiempo real.
+static RESIM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn resim() -> bool {
+    RESIM.load(Ordering::Relaxed)
+}
+
+pub fn set_resim(on: bool) {
+    RESIM.store(on, Ordering::Relaxed);
+}
+
 /// Para los savestates (savestate.rs): la cuenta de retrazados y las miradas al contador desde el último.
 pub fn save() -> (u32, u32) {
     unsafe { (TICKS.load(Ordering::Relaxed), POLLS) }

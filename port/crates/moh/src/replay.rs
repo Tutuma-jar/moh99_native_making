@@ -251,6 +251,9 @@ struct State {
     dump_at: Option<u32>,
     /// Partida que ha empezado desde la última entrada grabada (va con la siguiente).
     new_match: Option<crate::lobby::Match>,
+    /// Con rollback (net.rs): las entradas grabadas aún sin confirmar, por retrazado. Un retrazado rehecho reescribe
+    /// la suya; `flush` escribe las que ya no pueden cambiar.
+    pending: std::collections::BTreeMap<u32, Vec<u8>>,
 }
 
 static mut STATE: Option<State> = None;
@@ -344,7 +347,7 @@ pub fn init() {
         mode = Mode::Hash;
     }
     let _ = CARD.set(card.or_else(crate::net::card));
-    unsafe { STATE = Some(State { mode, hashes: Vec::new(), tick: 0, dump_at, new_match: None }) };
+    unsafe { STATE = Some(State { mode, hashes: Vec::new(), tick: 0, dump_at, new_match: None, pending: Default::default() }) };
 }
 
 /// Guarda la memoria de las regiones en `volcado_<n>/` (una por archivo, y `regiones.txt` con su dirección).
@@ -372,7 +375,9 @@ pub fn on_vsync(n: u32) {
         return;
     }
     s.hashes.clear();
-    s.hashes.extend(regions().iter().map(|r| hash(r.1)));
+    // Con rollback la VRAM no cuenta: al rehacer retrazados no se pinta, y cada PC rehace los suyos. 0 = sin huella.
+    let no_vram = crate::net::rollback_active();
+    s.hashes.extend(regions().iter().map(|r| if no_vram && r.0 == "vram" { 0 } else { hash(r.1) }));
     let Mode::Replay(r) = &mut s.mode else { return };
     if !r.same_exe {
         return;
@@ -387,7 +392,9 @@ pub fn on_vsync(n: u32) {
         .iter()
         .zip(want)
         .zip(&r.rec.regions)
-        .filter(|((idx, w), name)| idx.is_some_and(|i| s.hashes[i] != **w) && !ignore.iter().any(|g| g == *name))
+        .filter(|((idx, w), name)| {
+            **w != 0 && idx.is_some_and(|i| s.hashes[i] != **w) && !ignore.iter().any(|g| g == *name)
+        })
         .map(|((idx, _), _)| names[idx.unwrap()])
         .collect();
     if diff.is_empty() {
@@ -398,6 +405,23 @@ pub fn on_vsync(n: u32) {
         r.first_diff = Some(n);
         crate::log!("reproducción: DIVERGENCIA en el retrazado {n}: {}", diff.join(", "));
         dump(n);
+    }
+}
+
+/// Con rollback: escribe las entradas grabadas de los retrazados anteriores a `limit`, que ya no van a cambiar.
+pub fn flush(limit: u32) {
+    let s = state();
+    let Mode::Record(f) = &mut s.mode else { return };
+    while let Some(e) = s.pending.first_entry() {
+        if *e.key() >= limit {
+            break;
+        }
+        let bytes = e.remove();
+        if let Err(err) = f.write_all(&bytes) {
+            crate::log!("grabación: no se puede escribir: {err}");
+            s.mode = Mode::Off;
+            return;
+        }
     }
 }
 
@@ -418,10 +442,12 @@ pub fn frame_hash() -> u64 {
     let fold = |h: &mut dyn Iterator<Item = u64>| {
         h.fold(0u64, |a, x| (a ^ x).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(17))
     };
+    // Sin la VRAM: con rollback, cada PC rehace (sin pintar) retrazados distintos; lo que juega es lo demás.
+    let regs = regions();
     if matches!(s.mode, Mode::Off) {
-        fold(&mut regions().iter().map(|r| hash(r.1)))
+        fold(&mut regs.iter().filter(|r| r.0 != "vram").map(|r| hash(r.1)))
     } else {
-        fold(&mut s.hashes.iter().copied())
+        fold(&mut s.hashes.iter().zip(&regs).filter(|(_, r)| r.0 != "vram").map(|(h, _)| *h))
     }
 }
 
@@ -463,6 +489,10 @@ pub fn input(buttons: u32, pad2: bool, mice: [Mouse; 2]) -> (u32, bool, [Mouse; 
             }
             if let Some(m) = m {
                 e.extend_from_slice(&m.to_bytes());
+            }
+            if crate::net::rollback_active() {
+                s.pending.insert(n, e);
+                return (buttons, pad2, mice);
             }
             if let Err(err) = f.write_all(&e) {
                 crate::log!("grabación: no se puede escribir: {err}");

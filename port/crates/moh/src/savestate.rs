@@ -12,6 +12,8 @@
 use crate::psx;
 
 pub struct Savestate {
+    /// Con la VRAM (el rollback no la guarda: el juego no la lee y al rehacer no se pinta).
+    vram: bool,
     regions: Vec<(&'static str, Vec<u8>)>,
     spu: psx::spu::Snap,
     gpu: psx::gpu::Snap,
@@ -25,13 +27,23 @@ pub struct Savestate {
 }
 
 /// Las regiones que guarda (la RAM de sonido va con la SPU).
-fn regions() -> impl Iterator<Item = (&'static str, &'static [u8])> {
-    crate::replay::regions().into_iter().filter(|r| r.0 != "spu")
+fn regions(vram: bool) -> impl Iterator<Item = (&'static str, &'static [u8])> {
+    crate::replay::regions().into_iter().filter(move |r| r.0 != "spu" && (vram || r.0 != "vram"))
 }
 
 pub fn save() -> Savestate {
+    save_with(true)
+}
+
+/// Sin la VRAM, para el rollback.
+pub fn save_lite() -> Savestate {
+    save_with(false)
+}
+
+fn save_with(vram: bool) -> Savestate {
     Savestate {
-        regions: regions().map(|(n, m)| (n, m.to_vec())).collect(),
+        vram,
+        regions: regions(vram).map(|(n, m)| (n, m.to_vec())).collect(),
         spu: psx::spu::save(),
         gpu: psx::gpu::save(),
         gte: psx::gte::save(),
@@ -52,9 +64,27 @@ fn skip(what: &str) -> bool {
         .any(|s| s == what)
 }
 
+/// Como `save`, en un savestate que ya existe (con o sin VRAM, el que fuera): no pide memoria nueva.
+pub fn save_into(s: &mut Savestate) {
+    for ((name, mem), (sname, buf)) in regions(s.vram).zip(s.regions.iter_mut()) {
+        debug_assert_eq!(name, *sname);
+        buf.clear();
+        buf.extend_from_slice(mem);
+    }
+    psx::spu::save_into(&mut s.spu);
+    s.gpu = psx::gpu::save();
+    s.gte = psx::gte::save();
+    s.clock = crate::clock::now();
+    s.sys = psx::sys::save();
+    s.cd = psx::cd::save();
+    s.stream = psx::stream::save();
+    s.mouse = crate::mouse::save();
+    s.step = crate::step::save();
+}
+
 /// Vuelve a `s`, reutilizando su memoria.
 pub fn load(s: &Savestate) {
-    for ((name, mem), (sname, saved)) in regions().zip(&s.regions) {
+    for ((name, mem), (sname, saved)) in regions(s.vram).zip(&s.regions) {
         assert_eq!(name, *sname);
         assert_eq!(mem.len(), saved.len());
         if skip(name) {
@@ -80,7 +110,9 @@ pub fn load(s: &Savestate) {
     psx::stream::load(&s.stream);
     crate::mouse::load(&s.mouse);
     crate::step::load(s.step);
-    crate::gfx::upload(0, 0, crate::video::VRAM_W as i32, crate::video::VRAM_H as i32);
+    if s.vram {
+        crate::gfx::upload(0, 0, crate::video::VRAM_W as i32, crate::video::VRAM_H as i32);
+    }
 }
 
 /// Bytes que ocupa (para el registro).
