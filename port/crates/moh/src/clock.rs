@@ -37,6 +37,11 @@ pub fn is_fast() -> bool {
     fast()
 }
 
+/// Para los savestates (savestate.rs): vuelve a poner la hora del juego (sin esperar ni tocar el paso del tiempo real).
+pub fn set_now(t: u64) {
+    unsafe { NOW = t }
+}
+
 /// La hora del juego, en muestras desde el arranque.
 pub fn now() -> u64 {
     unsafe { NOW }

@@ -22,6 +22,7 @@ mod overlay;
 mod psx;
 mod replay;
 mod sfx;
+mod savestate;
 mod sony;
 mod step;
 mod video;

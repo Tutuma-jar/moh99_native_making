@@ -17,7 +17,7 @@
 use crate::audio;
 use std::collections::VecDeque;
 
-const RAM_SIZE: usize = 512 * 1024;
+pub const RAM_SIZE: usize = 512 * 1024;
 const VOICES: usize = 24;
 /// Muestras por fotograma (44 100 / 60).
 const FRAME_SAMPLES: usize = (audio::RATE / 60) as usize;
@@ -142,6 +142,7 @@ impl Voice {
     }
 }
 
+#[derive(Clone)]
 struct Spu {
     ram: Vec<u8>,
     voices: [Voice; VOICES],
@@ -178,6 +179,25 @@ struct Spu {
 }
 
 static mut SPU: Option<Spu> = None;
+
+/// Para los savestates (savestate.rs): toda la SPU, con su RAM, menos el audio ya mezclado que espera a la tarjeta de
+/// sonido (`out`), que no es del juego.
+pub struct Snap(Spu);
+
+pub fn save() -> Snap {
+    let s = spu();
+    let out = std::mem::take(&mut s.out);
+    let snap = Snap(s.clone());
+    s.out = out;
+    snap
+}
+
+pub fn load(snap: &Snap) {
+    let s = spu();
+    let out = std::mem::take(&mut s.out);
+    s.clone_from(&snap.0);
+    s.out = out;
+}
 
 /// La SPU (todo pasa en el hilo del juego).
 fn spu() -> &'static mut Spu {

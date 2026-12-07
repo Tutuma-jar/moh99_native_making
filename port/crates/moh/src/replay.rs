@@ -55,7 +55,7 @@ extern "C" {
 }
 
 /// Las regiones de memoria que forman el estado del juego.
-fn regions() -> Vec<(&'static str, &'static [u8])> {
+pub fn regions() -> Vec<(&'static str, &'static [u8])> {
     unsafe fn between(a: *mut u8, b: *mut u8) -> &'static [u8] {
         std::slice::from_raw_parts(a, b as usize - a as usize)
     }

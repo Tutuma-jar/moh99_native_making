@@ -74,6 +74,7 @@ struct Vtx {
     v: i32,
 }
 
+#[derive(Clone, Copy)]
 struct Gpu {
     // Área de dibujo (inclusiva) y desplazamiento.
     x1: i32,
@@ -122,6 +123,21 @@ static mut GPU: Gpu = Gpu {
 };
 static mut DRAW_SYNC_CB: Option<unsafe extern "C" fn()> = None;
 static mut DEBUG_LEVEL: i32 = 0;
+
+/// Para los savestates (savestate.rs): el estado de la GPU (sin la VRAM, que va aparte).
+#[derive(Clone, Copy)]
+pub struct Snap(Gpu, Option<unsafe extern "C" fn()>);
+
+pub fn save() -> Snap {
+    unsafe { Snap(*gpu(), DRAW_SYNC_CB) }
+}
+
+pub fn load(s: &Snap) {
+    unsafe {
+        *gpu() = s.0;
+        DRAW_SYNC_CB = s.1;
+    }
+}
 
 fn gpu() -> &'static mut Gpu {
     unsafe { &mut *addr_of_mut!(GPU) }

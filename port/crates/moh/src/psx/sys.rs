@@ -8,6 +8,16 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 static TICKS: AtomicU32 = AtomicU32::new(0);
 
+/// Para los savestates (savestate.rs): la cuenta de retrazados y las miradas al contador desde el último.
+pub fn save() -> (u32, u32) {
+    unsafe { (TICKS.load(Ordering::Relaxed), POLLS) }
+}
+
+pub fn load(s: (u32, u32)) {
+    TICKS.store(s.0, Ordering::Relaxed);
+    unsafe { POLLS = s.1 }
+}
+
 /// Retrazados que han pasado (el vigilante de crash.rs mira que avance).
 pub fn vsync_count() -> u32 {
     TICKS.load(Ordering::Relaxed)

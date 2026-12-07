@@ -45,6 +45,15 @@ thread_local! {
     static GTE: RefCell<Gte> = RefCell::new(Gte::default());
 }
 
+/// Para los savestates (savestate.rs).
+pub fn save() -> Gte {
+    GTE.with(|g| g.borrow().clone())
+}
+
+pub fn load(s: &Gte) {
+    GTE.with(|g| *g.borrow_mut() = s.clone());
+}
+
 #[no_mangle]
 pub extern "C" fn port_gte_mtc2(reg: u32, val: u32) {
     GTE.with(|g| g.borrow_mut().write_data(reg, val));

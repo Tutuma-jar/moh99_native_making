@@ -22,6 +22,7 @@ use crate::clock;
 use std::time::Duration;
 
 /// Un fotograma completo: la cabecera de su primer sector y sus datos seguidos.
+#[derive(Clone)]
 struct Frame {
     /// Su hueco en `POOL`: la cabecera en los 32 primeros bytes y los datos detrás.
     slot: usize,
@@ -41,6 +42,7 @@ const AUDIO_LATENCY: Duration = Duration::from_millis(100);
 /// Paso del reloj mientras `StGetNext` espera un fotograma.
 const WAIT_STEP: u64 = clock::RATE / 500;
 
+#[derive(Clone)]
 struct Stream {
     active: bool,
     start_lba: u32,
@@ -60,6 +62,30 @@ struct Stream {
 }
 
 static mut STREAM: Option<Stream> = None;
+
+/// Para los savestates (savestate.rs): el flujo y, si está en marcha, los fotogramas que esperan en `POOL`.
+pub struct Snap(Option<Stream>, Option<Box<[[u8; SLOT]; MAX_FRAMES]>>);
+
+pub fn save() -> Snap {
+    unsafe {
+        let st = (*std::ptr::addr_of!(STREAM)).clone();
+        let pool = st.as_ref().filter(|s| s.active).map(|_| {
+            let mut b: Box<[[u8; SLOT]; MAX_FRAMES]> = vec![[0u8; SLOT]; MAX_FRAMES].into_boxed_slice().try_into().unwrap();
+            b.copy_from_slice(&(*std::ptr::addr_of!(POOL)).0);
+            b
+        });
+        Snap(st, pool)
+    }
+}
+
+pub fn load(s: &Snap) {
+    unsafe {
+        *std::ptr::addr_of_mut!(STREAM) = s.0.clone();
+        if let Some(p) = &s.1 {
+            (*std::ptr::addr_of_mut!(POOL)).0.copy_from_slice(&p[..]);
+        }
+    }
+}
 
 /// Bytes de cada hueco de `POOL`.
 const SLOT: usize = 256 * 1024;

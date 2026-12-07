@@ -54,6 +54,20 @@ struct State {
 
 static mut STATE: Option<State> = None;
 
+/// Para los savestates (savestate.rs): lo que el juego nota del ratón (lo movido sin pedir, desde cuándo, si el modo
+/// está puesto en cada jugador y la rueda).
+pub type Snap = ([(i32, i32); 2], [u32; 2], [bool; 2], u32);
+
+pub fn save() -> Snap {
+    let s = state();
+    (s.acc, s.age, s.on, s.wheel)
+}
+
+pub fn load(v: &Snap) {
+    let s = state();
+    (s.acc, s.age, s.on, s.wheel) = *v;
+}
+
 fn state() -> &'static mut State {
     unsafe {
         (*std::ptr::addr_of_mut!(STATE)).get_or_insert_with(|| State {

@@ -225,6 +225,9 @@ los datos de la unidad se quedan en C (Rust los usa como `extern`), para que la 
 - `MOH_NODRAW=1` no pinta nada (`300-900,1500-1600`: en esos retrazados): el juego corre igual, solo la GPU deja de
   pintar las primitivas (es lo que hará el rollback al rehacer fotogramas). `MOH_REPLAY_IGNORE=vram` no compara esas
   regiones al repetir: así se comprueba que, sin pintar, la lógica sale igual.
+- `MOH_SAVESTATE_TEST=60,20`: en LEVEL2P, cada 60 retrazados guarda la partida (`src/savestate.rs`), sigue 20, vuelve
+  a donde guardó y los hace otra vez; repitiendo una grabación, replay.rs compara las huellas las dos veces. moh.log
+  dice lo que tardan. `MOH_SAVESTATE_SKIP=spu,clock,scratch…` no restaura esas partes (para ver qué hace falta).
 - `MOH_STEP=0`: en LEVEL2P, el bucle de siempre (los retrazados dentro de `Frame_Sync`) en vez del que lleva el motor
   (abajo). Sirve para comparar los dos con una grabación.
 - `MOH_DEBUG=spawn@1200,tp@1260,aim@1290,win@1500` hace cosas en esos retrazados con LEVEL o LEVEL2P cargado: matar al
@@ -391,6 +394,11 @@ Paso 2 hecho: simular sin pintar (`gpu::set_nodraw`, `MOH_NODRAW`). El juego no 
 GPU no pinte las primitivas; todo el C corre igual (tablas de ordenación, poses, lo que se ve). Repetida la misma
 grabación sin pintar ni un fotograma, todas las huellas salen iguales menos la VRAM, y cada retrazado cuesta 0,4-0,6 ms
 en vez de 6-7 (un fotograma del juego, unos 1,2 ms). Al volver a pintar, la imagen vuelve en un par de fotogramas.
+Paso 3 hecho: savestates en memoria (`src/savestate.rs`): las regiones de la memoria del juego (6,2 MB con la RAM de
+sonido) y lo que el juego nota del motor (la SPU, la GPU, el GTE, el reloj, los retrazados, el CD, el flujo, el ratón
+y la fase del bucle por pasos), entre dos pasos del bucle. Repitiendo la grabación y volviendo 20 retrazados atrás cada
+60 (o 150 cada 200, pasando por una muerte), todas las huellas salen iguales; si no se restaura la SPU, el reloj o el
+scratchpad, salen distintas en la primera vuelta. Guardar cuesta unos 1,4 ms y restaurar 1 ms.
 
 Fase 6 (jugar en red desde la pantalla partida) cerrada. Hecho: la pantalla partida se graba y se repite igual
 (2 399 retrazados de LEVEL2P desde la shell, con los dos jugadores andando, girando y disparando; grabada en tiempo

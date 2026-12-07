@@ -49,6 +49,26 @@ struct Pending {
 static mut QUEUE: Vec<Pending> = Vec::new();
 static mut IN_READ: bool = false;
 
+/// Para los savestates (savestate.rs): los callbacks y el último resultado (entre dos pasos no hay lecturas a medias:
+/// `DsRead` las acaba dentro).
+#[derive(Clone, Copy)]
+pub struct Snap(ReadCb, GenericCb, GenericCb, GenericCb, i32, [u8; 8]);
+
+pub fn save() -> Snap {
+    unsafe {
+        if !(*std::ptr::addr_of!(QUEUE)).is_empty() || IN_READ {
+            log!("savestate: el CD tiene lecturas a medias");
+        }
+        Snap(READ_CB, DATA_CB, SYNC_CB, READY_CB, CMD_ID, RESULT)
+    }
+}
+
+pub fn load(s: &Snap) {
+    unsafe {
+        (READ_CB, DATA_CB, SYNC_CB, READY_CB, CMD_ID, RESULT) = (s.0, s.1, s.2, s.3, s.4, s.5);
+    }
+}
+
 fn find_image() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("MOH_DISC") {
         return Some(PathBuf::from(p));

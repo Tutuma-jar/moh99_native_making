@@ -22,6 +22,15 @@ const STEP_STACK_GAP: usize = 64 * 1024;
 /// savestates tiene que guardarlo.
 static mut STATE: [i32; 4] = [0; 4];
 
+/// Para los savestates (savestate.rs).
+pub fn save() -> [i32; 4] {
+    unsafe { STATE }
+}
+
+pub fn load(s: [i32; 4]) {
+    unsafe { STATE = s }
+}
+
 #[no_mangle]
 pub extern "C" fn port_step_state() -> *mut i32 {
     std::ptr::addr_of_mut!(STATE) as *mut i32
@@ -55,10 +64,91 @@ pub unsafe extern "C" fn port_level_loop(step: extern "C" fn() -> i32, frame: us
         std::ptr::read_volatile(a as *const u8);
     }
     crate::log!("paso: el motor lleva el bucle de LEVEL2P");
+    let mut test = SaveTest::new();
     while call_on_stack(top, step) != 0 {
+        if let Some(t) = test.as_mut() {
+            t.between_steps();
+        }
         sys::tick();
     }
+    if let Some(t) = test {
+        t.report();
+    }
     crate::log!("paso: fin del nivel");
+}
+
+/// `MOH_SAVESTATE_TEST=periodo,fondo` (paso 3 de la fase 7): cada `periodo` retrazados guarda la partida, sigue `fondo`
+/// retrazados, vuelve a donde guardó y los hace otra vez. Repitiendo una grabación, replay.rs compara las huellas de cada
+/// retrazado las dos veces: si el savestate se dejara algo, saldrían distintas. Apunta en moh.log lo que tardan.
+struct SaveTest {
+    period: u32,
+    depth: u32,
+    saved: Option<(u32, crate::savestate::Savestate)>,
+    /// El último retrazado al que se ha vuelto (para no volver otra vez).
+    done: Option<u32>,
+    saves: u32,
+    loads: u32,
+    save_time: std::time::Duration,
+    load_time: std::time::Duration,
+}
+
+impl SaveTest {
+    fn new() -> Option<SaveTest> {
+        let v = std::env::var("MOH_SAVESTATE_TEST").ok()?;
+        let (p, d) = v.split_once(',')?;
+        let (period, depth) = (p.trim().parse().ok()?, d.trim().parse().ok()?);
+        crate::log!("savestate: prueba cada {period} retrazados, volviendo {depth} atrás");
+        Some(SaveTest {
+            period,
+            depth,
+            saved: None,
+            done: None,
+            saves: 0,
+            loads: 0,
+            save_time: Default::default(),
+            load_time: Default::default(),
+        })
+    }
+
+    /// Entre dos pasos, antes del retrazado `n` (la cuenta actual).
+    fn between_steps(&mut self) {
+        let n = sys::vsync_count();
+        if let Some((at, s)) = &self.saved {
+            if n >= at + self.depth {
+                let t = std::time::Instant::now();
+                crate::savestate::load(s);
+                self.load_time += t.elapsed();
+                self.loads += 1;
+                self.done = Some(*at);
+                self.saved = None;
+                if self.loads % 10 == 0 {
+                    self.report();
+                }
+            }
+            return;
+        }
+        if n > 0 && n % self.period == 0 && self.done != Some(n) {
+            let t = std::time::Instant::now();
+            let s = crate::savestate::save();
+            self.save_time += t.elapsed();
+            if self.saves == 0 {
+                crate::log!("savestate: {} KB", crate::savestate::size(&s) / 1024);
+            }
+            self.saves += 1;
+            self.saved = Some((n, s));
+        }
+    }
+
+    fn report(&self) {
+        let ms = |d: std::time::Duration, k: u32| d.as_secs_f64() * 1000.0 / k.max(1) as f64;
+        crate::log!(
+            "savestate: {} guardados ({:.2} ms de media), {} vueltas atrás ({:.2} ms de media)",
+            self.saves,
+            ms(self.save_time, self.saves),
+            self.loads,
+            ms(self.load_time, self.loads)
+        );
+    }
 }
 
 /// Llama a `f` con la pila en `top` y vuelve a la de antes.

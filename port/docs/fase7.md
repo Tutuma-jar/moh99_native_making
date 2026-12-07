@@ -89,6 +89,13 @@ Lo que impide hoy llegar a eso:
      - el estado del motor: voces e IRQ de la SPU, `clock`, `sys` (TICKS/POLLS), `pad`, el entorno de la GPU, la GTE y CD/stream.
    - Sin pila C, gracias al paso 1.
    - Prueba: guardar, seguir M fotogramas, restaurar y repetir con los mismos mandos; las huellas tienen que ser iguales. Se mide el tiempo.
+   - **Hecho** (2026-12-07): `savestate.rs`, en memoria. Comprobado con `MOH_SAVESTATE_TEST` repitiendo una grabación
+     (todas las huellas iguales también en los retrazados rehechos) y con `MOH_SAVESTATE_SKIP` (sin la SPU, el reloj o
+     el scratchpad, falla en la primera vuelta; sin el GTE no, porque el juego lo vuelve a cargar antes de usarlo).
+     6,2 MB; guardar 1,4 ms y restaurar 1 ms. Si hace falta bajarlo: no copiar los overlays que no están cargados y
+     copiar solo lo que haya cambiado de la RAM del juego (4 MB).
+   - Para el paso 4: al volver atrás, el reloj del tiempo real (`clock::advance`) no debe esperar en los retrazados
+     rehechos, ni presentarse ni sonar; la copia de la VRAM de la tarjeta gráfica se sube entera al restaurar.
 4. **Rollback con transporte abstracto.**
    - Predecir que el otro mantiene sus mandos, y re-simular sin dibujar al llegar los reales.
    - El transporte va detrás de un trait: UDP en nativo y WebSocket/WebRTC más adelante.
