@@ -126,29 +126,83 @@ thread_local! {
 
 #[link(name = "user32")]
 extern "system" {
-    fn GetForegroundWindow() -> isize;
-    fn SetForegroundWindow(hwnd: isize) -> i32;
     fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
+    fn SetWindowsHookExW(id: i32, f: unsafe extern "system" fn(i32, usize, isize) -> isize, module: isize, thread: u32) -> isize;
+    fn CallNextHookEx(hook: isize, code: i32, w: usize, l: isize) -> isize;
 }
 
-/// `MOH_HIDDEN=1`: la ventana se esconde nada más abrirse y el foco vuelve a la que lo tenía (para las pruebas sin
-/// manos, que así no se ponen delante de lo que esté haciendo el usuario). El juego corre igual: las capturas de
-/// MOH_SCREENSHOT salen de la VRAM.
-fn hide_window(w: &Window, prev: isize) {
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetCurrentThreadId() -> u32;
+}
+
+/// CREATESTRUCTW (32 bits): lo que `HCBT_CREATEWND` deja cambiar antes de crear la ventana.
+#[repr(C)]
+struct CreateStruct {
+    params: usize,
+    instance: isize,
+    menu: isize,
+    parent: isize,
+    cy: i32,
+    cx: i32,
+    y: i32,
+    x: i32,
+    style: u32,
+    name: usize,
+    class: usize,
+    ex_style: u32,
+}
+
+/// El gancho CBT de `MOH_HIDDEN`: las ventanas de este hilo se crean sin `WS_VISIBLE`, con `WS_EX_NOACTIVATE` y fuera
+/// de la barra de tareas (`WS_EX_TOOLWINDOW`), y ninguna se activa (`HCBT_ACTIVATE` devuelve 1). Así no le quitan el
+/// foco a nadie, ni un instante.
+unsafe extern "system" fn hidden_hook(code: i32, w: usize, l: isize) -> isize {
+    const HCBT_CREATEWND: i32 = 3;
+    const HCBT_ACTIVATE: i32 = 5;
+    const WS_VISIBLE: u32 = 0x1000_0000;
+    const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
+    const WS_EX_TOOLWINDOW: u32 = 0x80;
+    const WS_EX_APPWINDOW: u32 = 0x4_0000;
+    match code {
+        HCBT_CREATEWND => {
+            let cs = *(l as *const *mut CreateStruct);
+            if !cs.is_null() {
+                (*cs).style &= !WS_VISIBLE;
+                (*cs).ex_style = ((*cs).ex_style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW;
+            }
+            0
+        }
+        HCBT_ACTIVATE => 1,
+        _ => CallNextHookEx(0, code, w, l),
+    }
+}
+
+/// `MOH_HIDDEN=1` (para las pruebas sin manos): la ventana nunca se ve ni se activa, así que no se pone delante de lo
+/// que esté haciendo el usuario ni le quita el foco. El juego corre igual y MOH_SCREENSHOT funciona igual.
+fn hidden() -> bool {
+    std::env::var_os("MOH_HIDDEN").is_some_and(|v| v != "0")
+}
+
+/// Por si la ventana se enseña después de crearla (minifb lo hace): se vuelve a esconder (sin activarse: el gancho no
+/// lo deja).
+fn hide_window(w: &Window) {
     use raw_window_handle::HasWindowHandle;
     let Ok(h) = w.window_handle() else { return };
     let raw_window_handle::RawWindowHandle::Win32(h) = h.as_raw() else { return };
     unsafe {
         ShowWindow(h.hwnd.get(), 0); // SW_HIDE
-        if prev != 0 {
-            SetForegroundWindow(prev);
-        }
     }
 }
 
 pub fn init() {
-    let hidden = std::env::var_os("MOH_HIDDEN").is_some_and(|v| v != "0");
-    let prev = if hidden { unsafe { GetForegroundWindow() } } else { 0 };
+    let hidden = hidden();
+    if hidden {
+        const WH_CBT: i32 = 5;
+        // El gancho se queda puesto: también vale para las ventanas que abra luego la tarjeta gráfica en este hilo.
+        if unsafe { SetWindowsHookExW(WH_CBT, hidden_hook, 0, GetCurrentThreadId()) } == 0 {
+            crate::log!("ventana: no puedo poner el gancho de MOH_HIDDEN");
+        }
+    }
     let mut w = Window::new(
         "Medal of Honor (puerto nativo)",
         640,
@@ -158,7 +212,7 @@ pub fn init() {
     .expect("no puedo abrir la ventana");
     w.set_target_fps(0);
     if hidden {
-        hide_window(&w, prev);
+        hide_window(&w);
     }
     crate::gfx::init(&w);
     let state = State {

@@ -219,9 +219,9 @@ los datos de la unidad se quedan en C (Rust los usa como `extern`), para que la 
 - `MOH_SCREENSHOT=200,400` guarda la pantalla en esos fotogramas, `MOH_EXIT=401` cierra en ese fotograma y
   `MOH_INPUT=300:right,340:cross+start/10` pulsa botones (en el fotograma 300, durante 4 fotogramas o los que diga
   `/n`; con un 2 delante, `2cross`, los del mando del puerto 2, que queda conectado). Juntos sirven para recorrer los
-  menús sin manos. `MOH_PAD2=1` conecta el mando del puerto 2 desde el principio. `MOH_HIDDEN=1` esconde la ventana nada
-  más abrirla y devuelve el foco a la que lo tenía, para que las pruebas sin manos no se pongan delante (el juego corre
-  igual y las capturas salen igual).
+  menús sin manos. `MOH_PAD2=1` conecta el mando del puerto 2 desde el principio. `MOH_HIDDEN=1` hace que la ventana no se
+  vea ni se active nunca (un gancho CBT le quita `WS_VISIBLE` al crearla y no deja activarla), para que las pruebas sin
+  manos no le quiten el foco a nadie; el juego corre igual y las capturas salen igual.
 - `MOH_NODRAW=1` no pinta nada (`300-900,1500-1600`: en esos retrazados): el juego corre igual, solo la GPU deja de
   pintar las primitivas (es lo que hará el rollback al rehacer fotogramas). `MOH_REPLAY_IGNORE=vram` no compara esas
   regiones al repetir: así se comprueba que, sin pintar, la lógica sale igual.
