@@ -1,7 +1,7 @@
 # Puerto nativo de Medal of Honor (PS1): motor en Rust con el C del juego (src/) enlazado dentro.
 # Ver port/README.md.
 [workspace]
-members = ["crates/moh", "crates/moh_gfx", "crates/moh_launcher"]
+members = ["crates/moh", "crates/moh_gfx", "crates/moh_launcher", "crates/moh_relay"]
 resolver = "2"
 
 [profile.dev]

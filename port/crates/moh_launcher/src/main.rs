@@ -31,6 +31,12 @@ struct Settings {
     join_ip: String,
     join_port: String,
     delay: u32,
+    /// Por el servidor intermedio (moh_relay): su dirección y, al unirse, el código de la sala.
+    relay: bool,
+    relay_addr: String,
+    room: String,
+    /// Rollback en vez de esperar al otro (lo decide el anfitrión).
+    rollback: bool,
     mouse: bool,
     sens: f32,
     invert: bool,
@@ -50,6 +56,10 @@ impl Default for Settings {
             join_ip: String::new(),
             join_port: "7777".into(),
             delay: 0,
+            relay: false,
+            relay_addr: String::new(),
+            room: String::new(),
+            rollback: false,
             mouse: false,
             sens: 1.0,
             invert: false,
@@ -87,6 +97,10 @@ impl Settings {
                 "puerto_otro" => s.join_port = v.into(),
                 // «retardo» (de antes, siempre fijo) ya no se lee: ahora por defecto es automático.
                 "retardo_red" => s.delay = v.parse().unwrap_or(0),
+                "servidor" => s.relay = b,
+                "servidor_dir" => s.relay_addr = v.into(),
+                "sala" => s.room = v.into(),
+                "rollback" => s.rollback = b,
                 "raton" => s.mouse = b,
                 "sensibilidad" => s.sens = v.parse().unwrap_or(1.0),
                 "invertir" => s.invert = b,
@@ -109,12 +123,16 @@ impl Settings {
         };
         let b = |x: bool| if x { "1" } else { "0" };
         let text = format!(
-            "modo={mode}\npuerto={}\nip={}\npuerto_otro={}\nretardo_red={}\nraton={}\nsensibilidad={}\ninvertir={}\n\
+            "modo={mode}\npuerto={}\nip={}\npuerto_otro={}\nretardo_red={}\nservidor={}\nservidor_dir={}\nsala={}\nrollback={}\nraton={}\nsensibilidad={}\ninvertir={}\n\
              panoramico={}\nperspectiva={}\nescala={}\nsoftware={}\ndisco={}\n",
             self.host_port,
             self.join_ip,
             self.join_port,
             self.delay,
+            b(self.relay),
+            self.relay_addr,
+            self.room,
+            b(self.rollback),
             b(self.mouse),
             self.sens,
             b(self.invert),
@@ -160,6 +178,8 @@ struct App {
     status: String,
     status_bad: bool,
     ip: Option<String>,
+    /// El código de la sala en el servidor intermedio, cuando este PC la ha creado.
+    room: Option<String>,
 }
 
 impl App {
@@ -169,6 +189,12 @@ impl App {
 
     fn log_path(&self) -> PathBuf {
         self.dir.join("moh.log")
+    }
+
+    /// Las líneas de moh.log que hablan de la red (sin el «red: »).
+    fn net_lines(&self) -> Vec<String> {
+        let Ok(log) = std::fs::read(self.log_path()) else { return Vec::new() };
+        String::from_utf8_lossy(&log).lines().filter_map(|l| l.strip_prefix("red: ").map(str::to_string)).collect()
     }
 
     /// La última línea de moh.log que habla de la red.
@@ -193,12 +219,32 @@ impl App {
             }
         }
         let s = &self.s;
+        if s.mode != Mode::Local && s.relay {
+            if s.relay_addr.trim().is_empty() {
+                self.set_status("Pon la dirección del servidor (ip:puerto).", true);
+                return;
+            }
+            cmd.env("MOH_RELAY", s.relay_addr.trim());
+        }
         match s.mode {
             Mode::Local => {}
             Mode::Host => {
                 // La sala de espera: la partida se elige allí y se vuelve a ella al acabar.
                 // Retardo 0: automático (el juego mide la red al empezar).
-                cmd.env("MOH_HOST", s.host_port.trim()).env("MOH_NET_DELAY", s.delay.to_string()).env("MOH_LOBBY", "1");
+                // Por el servidor, MOH_HOST solo dice que se crea una sala.
+                let host = if s.relay { "1" } else { s.host_port.trim() };
+                cmd.env("MOH_HOST", host).env("MOH_NET_DELAY", s.delay.to_string()).env("MOH_LOBBY", "1");
+                if s.rollback {
+                    cmd.env("MOH_ROLLBACK", "1");
+                }
+            }
+            Mode::Join if s.relay => {
+                let code = s.room.trim();
+                if code.is_empty() {
+                    self.set_status("Pon el código de la sala.", true);
+                    return;
+                }
+                cmd.env("MOH_JOIN", code);
             }
             Mode::Join => {
                 let ip = s.join_ip.trim();
@@ -231,6 +277,9 @@ impl App {
         if !s.disc.is_empty() {
             cmd.env("MOH_DISC", &s.disc);
         }
+        // El código de la sala se lee de moh.log: que no salga el de la vez anterior.
+        let _ = std::fs::remove_file(self.log_path());
+        self.room = None;
         match cmd.spawn() {
             Ok(c) => {
                 self.child = Some(c);
@@ -258,6 +307,9 @@ impl App {
         match child.try_wait() {
             Ok(None) => {
                 if self.s.mode != Mode::Local {
+                    if self.room.is_none() && self.s.mode == Mode::Host && self.s.relay {
+                        self.room = self.net_lines().iter().find_map(|l| room_code(l).map(str::to_string));
+                    }
                     if let Some(l) = self.last_net_line() {
                         self.status = l;
                         self.status_bad = false;
@@ -266,6 +318,7 @@ impl App {
             }
             Ok(Some(code)) => {
                 self.child = None;
+                self.room = None;
                 let net = self.last_net_line().unwrap_or_default();
                 match code.code() {
                     Some(0) if net.contains("ha salido") => self.set_status("El otro jugador ha salido.", false),
@@ -313,19 +366,22 @@ impl eframe::App for App {
                             ui.label("El jugador 2 usa el segundo mando, o las teclas I J K L, N, M, H, U, Y.");
                         }
                         Mode::Host => {
+                            relay_ui(ui, &mut self.s);
                             egui::Grid::new("host").num_columns(2).show(ui, |ui| {
-                                ui.label("Puerto:");
-                                ui.add(egui::TextEdit::singleline(&mut self.s.host_port).desired_width(80.0));
-                                ui.end_row();
-                                ui.label("Tu IP en la red local:");
-                                ui.horizontal(|ui| {
-                                    let ip = self.ip.clone().unwrap_or_else(|| "?".into());
-                                    ui.monospace(&ip);
-                                    if ui.small_button("Copiar").clicked() {
-                                        ctx.copy_text(format!("{ip}:{}", self.s.host_port.trim()));
-                                    }
-                                });
-                                ui.end_row();
+                                if !self.s.relay {
+                                    ui.label("Puerto:");
+                                    ui.add(egui::TextEdit::singleline(&mut self.s.host_port).desired_width(80.0));
+                                    ui.end_row();
+                                    ui.label("Tu IP en la red local:");
+                                    ui.horizontal(|ui| {
+                                        let ip = self.ip.clone().unwrap_or_else(|| "?".into());
+                                        ui.monospace(&ip);
+                                        if ui.small_button("Copiar").clicked() {
+                                            ctx.copy_text(format!("{ip}:{}", self.s.host_port.trim()));
+                                        }
+                                    });
+                                    ui.end_row();
+                                }
                                 ui.label("Retardo de los mandos:");
                                 ui.horizontal(|ui| {
                                     let mut auto = self.s.delay == 0;
@@ -337,9 +393,18 @@ impl eframe::App for App {
                                     }
                                 });
                                 ui.end_row();
+                                ui.label("Rollback:");
+                                ui.checkbox(&mut self.s.rollback, "No esperar al otro (en pruebas)");
+                                ui.end_row();
                             });
-                            ui.label(if self.s.delay == 0 {
-                                "El juego mide la red al empezar y pone el retardo que hace falta para no tener que                                  pararse a esperar al otro."
+                            ui.label(if self.s.rollback {
+                                "Con rollback, cada PC sigue sin esperar a los mandos del otro y, si al llegar no eran \
+                                 los que suponía, rehace al momento lo que haya cambiado. Los mandos responden antes, \
+                                 sobre todo por Internet."
+                                    .to_string()
+                            } else if self.s.delay == 0 {
+                                "El juego mide la red al empezar y pone el retardo que hace falta para no tener que \
+                                 pararse a esperar al otro."
                                     .to_string()
                             } else {
                                 format!(
@@ -347,15 +412,36 @@ impl eframe::App for App {
                                     self.s.delay * 1000 / 60
                                 )
                             });
-                            ui.label(
-                                "Por Internet: el otro usa tu IP pública, y tienes que abrir el puerto (TCP y UDP) \
-                                 en tu router. Windows puede preguntar si dejas pasar al juego por el cortafuegos: sí.",
-                            );
+                            if self.s.relay {
+                                ui.label(
+                                    "Al darle a Jugar, el servidor te da el código de la sala (sale aquí abajo): \
+                                     pásaselo al otro.",
+                                );
+                            } else {
+                                ui.label(
+                                    "Por Internet: el otro usa tu IP pública, y tienes que abrir el puerto (TCP y UDP) \
+                                     en tu router. Windows puede preguntar si dejas pasar al juego por el cortafuegos: \
+                                     sí. Sin abrir puertos: por un servidor intermedio.",
+                                );
+                            }
                             ui.label(
                                 "Cuando el otro se una, los dos pasáis a la sala de espera: cada uno elige su uniforme y sus armas (↑↓ elige, ←→ cambia, X o Start, que son Z o Intro: listo) y luego vota el mapa; tú eliges también el límite.",
                             );
                         }
+                        Mode::Join if self.s.relay => {
+                            relay_ui(ui, &mut self.s);
+                            egui::Grid::new("joinr").num_columns(2).show(ui, |ui| {
+                                ui.label("Código de la sala:");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.s.room).hint_text("ABCD").desired_width(80.0),
+                                );
+                                ui.end_row();
+                            });
+                            ui.label("Los dos necesitáis esta misma carpeta (el mismo juego y el mismo disco).");
+                            ui.label("El panorámico, el retardo y el rollback los elige el que crea la partida.");
+                        }
                         Mode::Join => {
+                            relay_ui(ui, &mut self.s);
                             egui::Grid::new("join").num_columns(2).show(ui, |ui| {
                                 ui.label("IP del otro:");
                                 ui.add(
@@ -369,7 +455,7 @@ impl eframe::App for App {
                                 ui.end_row();
                             });
                             ui.label("Los dos necesitáis esta misma carpeta (el mismo juego y el mismo disco).");
-                            ui.label("El panorámico y el retardo los elige el que crea la partida.");
+                            ui.label("El panorámico, el retardo y el rollback los elige el que crea la partida.");
                             ui.label("En la sala eliges tu uniforme y tus armas (X o Start, que son Z o Intro: listo) y votas el mapa.");
                         }
                     }
@@ -442,6 +528,16 @@ impl eframe::App for App {
                     let _ = Command::new("notepad").arg(self.log_path()).spawn();
                 }
             });
+            if let Some(code) = self.room.clone() {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("Código de la sala:");
+                    ui.heading(&code);
+                    if ui.small_button("Copiar").clicked() {
+                        ctx.copy_text(code.clone());
+                    }
+                });
+            }
             if !self.status.is_empty() {
                 ui.add_space(6.0);
                 if self.status_bad {
@@ -458,10 +554,29 @@ impl eframe::App for App {
     }
 }
 
+/// La casilla del servidor intermedio y su dirección.
+fn relay_ui(ui: &mut egui::Ui, s: &mut Settings) {
+    ui.checkbox(&mut s.relay, "Por un servidor intermedio (sin abrir puertos en el router)");
+    if s.relay {
+        ui.horizontal(|ui| {
+            ui.add_space(20.0);
+            ui.label("Servidor:");
+            ui.add(egui::TextEdit::singleline(&mut s.relay_addr).hint_text("servidor.ejemplo:7777").desired_width(200.0));
+        });
+    }
+    ui.add_space(4.0);
+}
+
+/// El código de la sala en una línea de moh.log («sala ABCD en el servidor …», sin el «red: »).
+fn room_code(line: &str) -> Option<&str> {
+    let code = line.strip_prefix("sala ")?.split(' ').next()?;
+    (!code.is_empty() && code.chars().all(|c| c.is_ascii_uppercase())).then_some(code)
+}
+
 fn main() -> eframe::Result {
     let dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
     let s = Settings::load(&dir.join("lanzador.ini"));
-    let mut app = App { dir, s, child: None, status: String::new(), status_bad: false, ip: local_ip() };
+    let mut app = App { dir, s, child: None, status: String::new(), status_bad: false, ip: local_ip(), room: None };
     if std::env::args().any(|a| a == "--jugar") {
         app.launch();
     }

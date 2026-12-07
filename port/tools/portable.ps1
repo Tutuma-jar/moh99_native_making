@@ -43,6 +43,7 @@ $files = @(
     @{ From = Join-Path $bin 'moh_engine.dll'; To = 'moh_engine.dll' },
     @{ From = Join-Path $bin 'moh_gfx.dll'; To = 'moh_gfx.dll' },
     @{ From = Join-Path $bin 'moh_launcher.exe'; To = 'Medal of Honor.exe' },
+    @{ From = Join-Path $bin 'moh_relay.exe'; To = 'moh_relay.exe' },
     @{ From = $vc.FullName; To = 'vcruntime140.dll' }
 )
 foreach ($f in $files) {
@@ -72,6 +73,12 @@ Abre «Medal of Honor.exe»: es el lanzador. Elige cómo jugar y pulsa Jugar.
   Si Windows pregunta si dejas pasar al juego por el cortafuegos, di que sí.
   Mientras esperas, el juego enseña tu IP. Cuando el otro se une, los dos pasáis a la sala de espera.
 - Unirse a una partida en red: pon la IP y el puerto del que la ha creado.
+- Por un servidor intermedio (marca la casilla, en crear o en unirse): no hay que abrir puertos ni pasarse la IP.
+  Los dos ponéis la dirección del servidor; el que crea la partida ve el código de la sala en el lanzador y se lo
+  pasa al otro, que lo escribe para unirse. El servidor es moh_relay.exe («moh_relay.exe 7777», en un PC con ese
+  puerto abierto en TCP y UDP).
+- Rollback (al crear la partida, en pruebas): el juego no espera a los mandos del otro y corrige al llegar; los
+  mandos responden antes, sobre todo por Internet.
 
 La sala de espera (en red), en dos pantallas:
 1. Uniformes, con las IP de los dos: cada uno elige su uniforme y su juego de armas (cada jugador lleva el suyo).

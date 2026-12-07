@@ -108,8 +108,16 @@ Lo que impide hoy llegar a eso:
      - la predicción es repetir los últimos mandos pares que llegaron (con el ratón incluido);
      - las huellas en red y lo grabado son solo de retrazados confirmados, y sin la VRAM;
      - retardo 2 retrazados, como mucho 16 por delante.
-     Falta: el transporte detrás de un trait y el servidor de relé (N jugadores, entrar a mitad de partida); el
-     lanzador aún no tiene la opción.
+   - **Hecho, la segunda parte** (2026-12-07):
+     - el transporte, detrás del trait `Link` (link.rs): datagramas y mensajes; el directo (UDP+TCP) y el del servidor;
+     - el servidor intermedio, `crates/moh_relay` (solo std, sin el juego): salas con código de hasta 16 puestos,
+       reenvía mensajes por TCP y datagramas por UDP y avisa cuando alguien entra o sale (`MOH_RELAY`, y `MOH_JOIN`
+       con el código);
+     - el lanzador: rollback, y crear o unirse por el servidor (enseña el código de la sala).
+     Probado con dos procesos por el servidor: sin red mala, lockstep sin esperas; con 60 ms y 5 % de pérdidas, con
+     rollback; grabaciones iguales.
+     Falta: entrar a mitad de partida (mandar un savestate al que llega: con 2 jugadores solo sirve para volver tras
+     un corte, así que va con el paso 7) y probar en dos PCs de verdad.
 5. **Capa de plataforma y build wasm32:**
    - elegir las funciones al enlazar en vez de los `jmp` de graft.rs;
    - prefijos en compilación en vez de objcopy;

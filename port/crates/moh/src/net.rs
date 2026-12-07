@@ -42,12 +42,13 @@
 //! comparan y lo que se graba son solo de retrazados ya confirmados, y la huella deja fuera la VRAM.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{ErrorKind, Read, Write};
+use std::io::ErrorKind;
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use crate::link::{read_msg, write_msg, Direct, Link, Relayed};
 use crate::mouse::Mouse;
 
 const MAGIC: &[u8; 8] = b"MOHNET\0\0";
@@ -91,7 +92,8 @@ struct Input {
 }
 
 struct Net {
-    sock: UdpSocket,
+    /// Con el otro PC (link.rs).
+    link: Box<dyn Link>,
     /// El jugador de este PC: 0 el anfitrión, 1 el que se une.
     player: usize,
     token: u64,
@@ -144,12 +146,6 @@ struct Net {
     pend_mouse: (i32, i32),
     /// Lo que este PC se ha frenado para no ir por delante.
     slowed: Duration,
-    /// La conexión del saludo, que se queda abierta para la sala de espera (lobby.rs), y lo que ha llegado por ella sin
-    /// leer.
-    tcp: TcpStream,
-    tcp_buf: Vec<u8>,
-    /// Las IPs de este PC y del otro, para enseñarlas.
-    ips: [String; 2],
     /// Con rollback (lo decide el anfitrión).
     rollback: bool,
     /// Los mandos del otro que se han predicho, por retrazado, hasta que llegan los de verdad.
@@ -166,7 +162,7 @@ struct Net {
 }
 
 /// El saludo del anfitrión, que se hace en otro hilo mientras la ventana enseña la sala de espera (`wait_peer`).
-type Handshake = (UdpSocket, u32, u64, TcpStream);
+type Handshake = (Box<dyn Link>, u32, u64);
 static mut PENDING: Option<(std::sync::mpsc::Receiver<Handshake>, String)> = None;
 
 static mut NET: Option<Net> = None;
@@ -206,24 +202,7 @@ fn fail(msg: &str) -> ! {
     std::process::exit(2);
 }
 
-// --- El saludo (TCP): mensajes con su longitud (u32) delante.
-
-fn write_msg(s: &mut TcpStream, body: &[u8]) -> std::io::Result<()> {
-    s.write_all(&(body.len() as u32).to_le_bytes())?;
-    s.write_all(body)
-}
-
-fn read_msg(s: &mut TcpStream) -> std::io::Result<Vec<u8>> {
-    let mut n = [0u8; 4];
-    s.read_exact(&mut n)?;
-    let n = u32::from_le_bytes(n) as usize;
-    if n > 1 << 20 {
-        return Err(std::io::Error::new(ErrorKind::InvalidData, "mensaje demasiado grande"));
-    }
-    let mut b = vec![0u8; n];
-    s.read_exact(&mut b)?;
-    Ok(b)
-}
+// --- Mensajes del saludo.
 
 /// Lector de un mensaje.
 struct Cur<'a>(&'a [u8]);
@@ -269,10 +248,12 @@ fn fingerprints() -> (u64, u64) {
 }
 
 /// Se llama al arrancar, antes que replay::init (el que se une recibe aquí el entorno del anfitrión). Sin MOH_HOST ni
-/// MOH_JOIN no hace nada.
+/// MOH_JOIN no hace nada. Con `MOH_RELAY=ip:puerto`, por el servidor intermedio (link.rs): `MOH_HOST` (con cualquier
+/// valor) crea una sala y `MOH_JOIN` es el código de la sala.
 pub fn init() {
     let host = std::env::var("MOH_HOST").ok().filter(|v| !v.is_empty());
     let join = std::env::var("MOH_JOIN").ok().filter(|v| !v.is_empty());
+    let relay = std::env::var("MOH_RELAY").ok().filter(|v| !v.is_empty());
     if host.is_none() && join.is_none() {
         return;
     }
@@ -286,23 +267,40 @@ pub fn init() {
             if std::env::var_os("MOH_FULLVIEW").is_none() {
                 std::env::set_var("MOH_FULLVIEW", "1");
             }
-            // «7777» escucha en todas las direcciones; «127.0.0.1:7777», solo en esa.
-            let bind: SocketAddr = match v.trim().parse::<u16>() {
-                Ok(port) => SocketAddr::from(([0, 0, 0, 0], port)),
-                Err(_) => {
-                    v.trim().parse().unwrap_or_else(|_| fail(&format!("MOH_HOST: «{v}» no es un puerto ni ip:puerto")))
+            let (tx, rx) = std::sync::mpsc::channel();
+            let shown = match relay {
+                Some(r) => {
+                    let link = Relayed::connect(&r, Some(2), None).unwrap_or_else(|e| fail(&e));
+                    let code = link.code().to_string();
+                    crate::log!("red: sala {code} en el servidor {r}: el otro se une con ese código");
+                    std::thread::spawn(move || {
+                        let _ = tx.send(relay_host_handshake(link));
+                    });
+                    format!("sala {code}")
+                }
+                None => {
+                    // «7777» escucha en todas las direcciones; «127.0.0.1:7777», solo en esa.
+                    let bind: SocketAddr = match v.trim().parse::<u16>() {
+                        Ok(port) => SocketAddr::from(([0, 0, 0, 0], port)),
+                        Err(_) => v
+                            .trim()
+                            .parse()
+                            .unwrap_or_else(|_| fail(&format!("MOH_HOST: «{v}» no es un puerto ni ip:puerto"))),
+                    };
+                    std::thread::spawn(move || {
+                        let _ = tx.send(host_handshake(bind));
+                    });
+                    local_ip()
                 }
             };
-            let (tx, rx) = std::sync::mpsc::channel();
-            let me = local_ip();
-            std::thread::spawn(move || {
-                let _ = tx.send(host_handshake(bind));
-            });
-            unsafe { PENDING = Some((rx, me)) };
+            unsafe { PENDING = Some((rx, shown)) };
         }
         (None, Some(addr)) => {
-            let (s, d, t, tcp) = join_handshake(&addr);
-            connect(s, 1, d, t, tcp);
+            let (link, d, t) = match relay {
+                Some(r) => relay_join_handshake(&r, &addr),
+                None => join_handshake(&addr),
+            };
+            connect(link, 1, d, t);
         }
         _ => fail("MOH_HOST y MOH_JOIN a la vez"),
     }
@@ -337,20 +335,15 @@ pub fn wait_peer() {
     crate::lobby::waiting_end();
     WAITING.store(false, Ordering::Relaxed);
     crate::clock::forgive(t0.elapsed());
-    let (s, d, t, tcp) = hs;
-    connect(s, 0, d, t, tcp);
+    let (link, d, t) = hs;
+    connect(link, 0, d, t);
 }
 
 /// Ya hay alguien al otro lado.
-fn connect(sock: UdpSocket, player: usize, delay: u32, token: u64, tcp: TcpStream) {
+fn connect(link: Box<dyn Link>, player: usize, delay: u32, token: u64) {
     // 0: el anfitrión lo mide al arrancar (`start`); hasta entonces, el mínimo.
     let fixed_delay = (player == 0 && delay > 0).then_some(delay);
     let delay = if delay == 0 { MIN_DELAY } else { delay };
-    let ip = |a: std::io::Result<SocketAddr>| a.map(|a| a.ip().to_string()).unwrap_or_default();
-    let (me, peer) = (ip(tcp.local_addr()), ip(tcp.peer_addr()));
-    let ips = if player == 0 { [me, peer] } else { [peer, me] };
-    let _ = tcp.set_nonblocking(true);
-    sock.set_nonblocking(true).unwrap_or_else(|e| fail(&format!("UDP: {e}")));
     let now = Instant::now();
     let lag = Duration::from_millis(env_num("MOH_NET_LAG", 0));
     let loss = env_num("MOH_NET_LOSS", 0u32).min(100);
@@ -368,7 +361,7 @@ fn connect(sock: UdpSocket, player: usize, delay: u32, token: u64, tcp: TcpStrea
     }
     unsafe {
         NET = Some(Net {
-            sock,
+            link,
             player,
             token,
             frame: 0,
@@ -404,9 +397,6 @@ fn connect(sock: UdpSocket, player: usize, delay: u32, token: u64, tcp: TcpStrea
             pend_buttons: 0,
             pend_mouse: (0, 0),
             slowed: Duration::ZERO,
-            tcp,
-            tcp_buf: Vec::new(),
-            ips,
             rollback: player == 0 && std::env::var("MOH_ROLLBACK").is_ok_and(|v| v != "0"),
             pred: HashMap::new(),
             rollback_to: None,
@@ -419,13 +409,111 @@ fn connect(sock: UdpSocket, player: usize, delay: u32, token: u64, tcp: TcpStrea
     }
 }
 
+// --- El saludo, igual directo que por el servidor: el que se une manda HELLO y el anfitrión contesta `W` (la
+// bienvenida) o `R` y por qué no.
+
+fn hello() -> Vec<u8> {
+    let (exe, disc) = fingerprints();
+    let mut hello = MAGIC.to_vec();
+    hello.extend_from_slice(&PROTO.to_le_bytes());
+    hello.extend_from_slice(&exe.to_le_bytes());
+    hello.extend_from_slice(&disc.to_le_bytes());
+    hello
+}
+
+/// En el anfitrión: si el que se une puede jugar con este PC.
+fn check_hello(hello: &[u8]) -> Result<(), String> {
+    let (exe, disc) = fingerprints();
+    let mut c = Cur(hello);
+    (|| {
+        if c.take(8)? != MAGIC {
+            return Some(Err("no es un moh".to_string()));
+        }
+        let proto = c.u32()?;
+        let (their_exe, their_disc) = (c.u64()?, c.u64()?);
+        Some(if proto != PROTO {
+            Err(format!("protocolo {proto}, aquí {PROTO}"))
+        } else if their_exe != exe {
+            Err("otro moh.exe (los dos tienen que tener el mismo)".to_string())
+        } else if their_disc != disc {
+            Err("otra imagen del disco".to_string())
+        } else {
+            Ok(())
+        })
+    })()
+    .unwrap_or_else(|| Err("saludo incompleto".to_string()))
+}
+
+fn reject(why: &str) -> Vec<u8> {
+    let mut r = vec![b'R'];
+    r.extend_from_slice(why.as_bytes());
+    r
+}
+
+/// La bienvenida del anfitrión: el retardo, la ficha de la partida, el entorno que cambia lo que hace el juego y la
+/// tarjeta de memoria.
+fn welcome(delay: u32) -> (Vec<u8>, u64) {
+    let token = Instant::now().elapsed().as_nanos() as u64
+        ^ std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+    let mut w = vec![b'W'];
+    w.extend_from_slice(&delay.to_le_bytes());
+    w.extend_from_slice(&token.to_le_bytes());
+    let env: Vec<(&str, String)> = crate::replay::ENV.iter().filter_map(|k| Some((*k, std::env::var(k).ok()?))).collect();
+    w.extend_from_slice(&(env.len() as u32).to_le_bytes());
+    for (k, v) in &env {
+        put_str(&mut w, k);
+        put_str(&mut w, v);
+    }
+    let card = crate::psx::card::image();
+    w.extend_from_slice(&(card.len() as u32).to_le_bytes());
+    w.extend_from_slice(&card);
+    (w, token)
+}
+
+/// En el que se une: la respuesta del anfitrión (`from`, para los mensajes). Pone su entorno y su tarjeta; devuelve el
+/// retardo y la ficha.
+fn on_welcome(reply: &[u8], from: &str) -> (u32, u64) {
+    if reply.first() == Some(&b'R') {
+        fail(&format!("{from} no me deja entrar: {}", String::from_utf8_lossy(&reply[1..])));
+    }
+    let mut c = Cur(reply);
+    let parsed = (|| {
+        if c.u8()? != b'W' {
+            return None;
+        }
+        let delay = c.u32()?;
+        let token = c.u64()?;
+        let mut env = Vec::new();
+        for _ in 0..c.u32()? {
+            let k = c.str()?;
+            env.push((k, c.str()?));
+        }
+        let n = c.u32()? as usize;
+        Some((delay, token, env, c.take(n)?.to_vec()))
+    })();
+    let Some((delay, token, env, card)) = parsed else { fail(&format!("{from}: respuesta que no entiendo")) };
+    // El entorno del anfitrión: lo que cambia lo que hace el juego tiene que ser igual en los dos.
+    for k in crate::replay::ENV {
+        std::env::remove_var(k);
+    }
+    for (k, v) in &env {
+        std::env::set_var(k, v);
+    }
+    crate::log!("red: entorno del anfitrión {env:?}; su tarjeta, solo en memoria");
+    let _ = CARD.set(card);
+    (delay, token)
+}
+
+/// 0 (o sin poner): automático.
+fn host_delay() -> u32 {
+    env_num("MOH_NET_DELAY", 0u32).min(30)
+}
+
 fn host_handshake(bind: SocketAddr) -> Handshake {
     let port = bind.port();
     let listener = TcpListener::bind(bind).unwrap_or_else(|e| fail(&format!("no puedo escuchar en {bind} (TCP): {e}")));
     let udp = UdpSocket::bind(bind).unwrap_or_else(|e| fail(&format!("no puedo escuchar en {bind} (UDP): {e}")));
-    // 0 (o sin poner): automático.
-    let delay: u32 = env_num("MOH_NET_DELAY", 0u32).min(30);
-    let (exe, disc) = fingerprints();
+    let delay = host_delay();
     crate::log!("red: esperando al otro jugador en el puerto {port}");
     loop {
         let Ok((mut tcp, from)) = listener.accept() else {
@@ -441,46 +529,12 @@ fn host_handshake(bind: SocketAddr) -> Handshake {
                 continue;
             }
         };
-        let mut c = Cur(&hello);
-        let check = (|| {
-            if c.take(8)? != MAGIC {
-                return Some(Err("no es un moh".to_string()));
-            }
-            let proto = c.u32()?;
-            let (their_exe, their_disc) = (c.u64()?, c.u64()?);
-            Some(if proto != PROTO {
-                Err(format!("protocolo {proto}, aquí {PROTO}"))
-            } else if their_exe != exe {
-                Err("otro moh.exe (los dos tienen que tener el mismo)".to_string())
-            } else if their_disc != disc {
-                Err("otra imagen del disco".to_string())
-            } else {
-                Ok(())
-            })
-        })()
-        .unwrap_or_else(|| Err("saludo incompleto".to_string()));
-        if let Err(why) = check {
+        if let Err(why) = check_hello(&hello) {
             crate::log!("red: rechazo a {from}: {why}");
-            let mut r = vec![b'R'];
-            r.extend_from_slice(why.as_bytes());
-            let _ = write_msg(&mut tcp, &r);
+            let _ = write_msg(&mut tcp, &reject(&why));
             continue;
         }
-        let token = Instant::now().elapsed().as_nanos() as u64
-            ^ std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
-        let mut w = vec![b'W'];
-        w.extend_from_slice(&delay.to_le_bytes());
-        w.extend_from_slice(&token.to_le_bytes());
-        let env: Vec<(&str, String)> =
-            crate::replay::ENV.iter().filter_map(|k| Some((*k, std::env::var(k).ok()?))).collect();
-        w.extend_from_slice(&(env.len() as u32).to_le_bytes());
-        for (k, v) in &env {
-            put_str(&mut w, k);
-            put_str(&mut w, v);
-        }
-        let card = crate::psx::card::image();
-        w.extend_from_slice(&(card.len() as u32).to_le_bytes());
-        w.extend_from_slice(&card);
+        let (w, token) = welcome(delay);
         if let Err(e) = write_msg(&mut tcp, &w) {
             crate::log!("red: no puedo contestar a {from}: {e}");
             continue;
@@ -500,7 +554,7 @@ fn host_handshake(bind: SocketAddr) -> Handshake {
                     let _ = udp.send(&ack);
                     crate::log!("red: {src} (UDP) es el jugador 2");
                     let _ = udp.set_read_timeout(None);
-                    return (udp, delay, token, tcp);
+                    return (Box::new(Direct::new(udp, tcp, 0)), delay, token);
                 }
                 _ => {}
             }
@@ -524,43 +578,11 @@ fn join_handshake(addr: &str) -> Handshake {
     };
     let _ = tcp.set_read_timeout(Some(Duration::from_secs(30)));
     let _ = tcp.set_nodelay(true);
-    let (exe, disc) = fingerprints();
-    let mut hello = MAGIC.to_vec();
-    hello.extend_from_slice(&PROTO.to_le_bytes());
-    hello.extend_from_slice(&exe.to_le_bytes());
-    hello.extend_from_slice(&disc.to_le_bytes());
-    if let Err(e) = write_msg(&mut tcp, &hello) {
+    if let Err(e) = write_msg(&mut tcp, &hello()) {
         fail(&format!("no puedo saludar a {sa}: {e}"));
     }
     let reply = read_msg(&mut tcp).unwrap_or_else(|e| fail(&format!("{sa} no contesta: {e}")));
-    if reply.first() == Some(&b'R') {
-        fail(&format!("{sa} no me deja entrar: {}", String::from_utf8_lossy(&reply[1..])));
-    }
-    let mut c = Cur(&reply);
-    let parsed = (|| {
-        if c.u8()? != b'W' {
-            return None;
-        }
-        let delay = c.u32()?;
-        let token = c.u64()?;
-        let mut env = Vec::new();
-        for _ in 0..c.u32()? {
-            let k = c.str()?;
-            env.push((k, c.str()?));
-        }
-        let n = c.u32()? as usize;
-        Some((delay, token, env, c.take(n)?.to_vec()))
-    })();
-    let Some((delay, token, env, card)) = parsed else { fail(&format!("{sa}: respuesta que no entiendo")) };
-    // El entorno del anfitrión: lo que cambia lo que hace el juego tiene que ser igual en los dos.
-    for k in crate::replay::ENV {
-        std::env::remove_var(k);
-    }
-    for (k, v) in &env {
-        std::env::set_var(k, v);
-    }
-    crate::log!("red: entorno del anfitrión {env:?}; su tarjeta, solo en memoria");
-    let _ = CARD.set(card);
+    let (delay, token) = on_welcome(&reply, &sa.to_string());
     let udp = UdpSocket::bind(("0.0.0.0", 0)).unwrap_or_else(|e| fail(&format!("UDP: {e}")));
     udp.connect(sa).unwrap_or_else(|e| fail(&format!("UDP con {sa}: {e}")));
     let _ = udp.set_read_timeout(Some(Duration::from_millis(100)));
@@ -573,11 +595,53 @@ fn join_handshake(addr: &str) -> Handshake {
         if let Ok(9) = udp.recv(&mut buf) {
             if buf[0] == HI_ACK && buf[1..9] == token.to_le_bytes() {
                 let _ = udp.set_read_timeout(None);
-                return (udp, delay, token, tcp);
+                return (Box::new(Direct::new(udp, tcp, 1)), delay, token);
             }
         }
     }
     fail(&format!("{sa} no contesta por UDP (¿cortafuegos, o el puerto UDP sin abrir en su router?)"))
+}
+
+/// El anfitrión, con la sala ya creada en el servidor: espera a que alguien salude.
+fn relay_host_handshake(mut link: Relayed) -> Handshake {
+    let delay = host_delay();
+    loop {
+        let hello = match link.wait_msg(Duration::from_secs(3600 * 24)) {
+            Ok(h) => h,
+            // El que estaba saludando se ha ido: a esperar a otro.
+            Err(e) if e.kind() == ErrorKind::NotConnected => {
+                link.forget_peer();
+                continue;
+            }
+            Err(e) => fail(&format!("el servidor ha cortado: {e}")),
+        };
+        if let Err(why) = check_hello(&hello) {
+            crate::log!("red: rechazo al que se une: {why}");
+            let _ = link.send_msg(&reject(&why));
+            link.forget_peer();
+            continue;
+        }
+        let (w, token) = welcome(delay);
+        if let Err(e) = link.send_msg(&w) {
+            crate::log!("red: no puedo contestar al que se une: {e}");
+            link.forget_peer();
+            continue;
+        }
+        crate::log!("red: se ha unido el jugador 2 (por el servidor)");
+        return (Box::new(link), delay, token);
+    }
+}
+
+fn relay_join_handshake(relay: &str, code: &str) -> Handshake {
+    let code = code.trim().to_ascii_uppercase();
+    crate::log!("red: uniéndome a la sala {code} del servidor {relay}");
+    let mut link = Relayed::connect(relay, None, Some(&code)).unwrap_or_else(|e| fail(&e));
+    if let Err(e) = link.send_msg(&hello()) {
+        fail(&format!("no puedo saludar al anfitrión: {e}"));
+    }
+    let reply = link.wait_msg(Duration::from_secs(30)).unwrap_or_else(|e| fail(&format!("el anfitrión no contesta: {e}")));
+    let (delay, token) = on_welcome(&reply, "el anfitrión");
+    (Box::new(link), delay, token)
 }
 
 impl Net {
@@ -607,7 +671,7 @@ impl Net {
             return;
         }
         if self.lag.is_zero() {
-            let _ = self.sock.send(&pkt);
+            self.link.send(&pkt);
         } else {
             self.outq.push_back((Instant::now() + self.lag, pkt));
         }
@@ -647,19 +711,12 @@ impl Net {
         let now = Instant::now();
         while self.outq.front().is_some_and(|(t, _)| *t <= now) {
             let (_, p) = self.outq.pop_front().unwrap();
-            let _ = self.sock.send(&p);
+            self.link.send(&p);
         }
         let mut buf = [0u8; 2048];
-        loop {
-            match self.sock.recv(&mut buf) {
-                Ok(n) => {
-                    let p = buf[..n].to_vec();
-                    self.on_packet(&p);
-                }
-                // En Windows, un ICMP de «puerto inalcanzable» llega como error en el siguiente recv: se ignora.
-                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-                Err(_) => continue,
-            }
+        while let Some(n) = self.link.recv(&mut buf) {
+            let p = buf[..n].to_vec();
+            self.on_packet(&p);
         }
     }
 
@@ -670,7 +727,7 @@ impl Net {
                 // El otro no ha recibido la respuesta al saludo.
                 let mut ack = vec![HI_ACK];
                 ack.extend_from_slice(&self.token.to_le_bytes());
-                let _ = self.sock.send(&ack);
+                self.link.send(&ack);
                 self.last_recv = Instant::now();
             }
             Some(BYE) => {
@@ -839,31 +896,18 @@ impl Net {
     }
 }
 
-/// Al salir: avisa al otro (varias veces, por si se pierde alguno).
-// --- La sala de espera (lobby.rs): mensajes por la conexión del saludo, sin esperar.
+// --- La sala de espera (lobby.rs): mensajes (link.rs), sin esperar.
 
 /// Las IPs del jugador 1 y del 2.
 pub fn ips() -> Option<[String; 2]> {
-    net().map(|n| n.ips.clone())
+    net().map(|n| n.link.ips())
 }
 
 /// Manda un mensaje de la sala al otro.
 pub fn lobby_send(body: &[u8]) {
     let Some(n) = net() else { return };
-    let mut m = (body.len() as u32).to_le_bytes().to_vec();
-    m.extend_from_slice(body);
-    // La conexión no espera: lo que no quepa ahora se reintenta (son pocos bytes).
-    let mut rest = &m[..];
-    let t0 = Instant::now();
-    while !rest.is_empty() {
-        match n.tcp.write(rest) {
-            Ok(0) => break,
-            Ok(k) => rest = &rest[k..],
-            Err(e) if e.kind() == ErrorKind::WouldBlock && t0.elapsed() < Duration::from_secs(5) => {
-                std::thread::sleep(Duration::from_millis(1))
-            }
-            Err(_) => peer_gone(),
-        }
+    if n.link.send_msg(body).is_err() {
+        peer_gone();
     }
 }
 
@@ -875,26 +919,14 @@ fn peer_gone() -> ! {
 /// Los mensajes de la sala que han llegado del otro. Si se ha ido, se acaba.
 pub fn lobby_recv() -> Vec<Vec<u8>> {
     let Some(n) = net() else { return Vec::new() };
-    let mut buf = [0u8; 4096];
+    let mut out = Vec::new();
     loop {
-        match n.tcp.read(&mut buf) {
-            Ok(0) => peer_gone(),
-            Ok(k) => n.tcp_buf.extend_from_slice(&buf[..k]),
-            Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+        match n.link.poll_msg() {
+            Ok(Some(m)) => out.push(m),
+            Ok(None) => return out,
             Err(_) => peer_gone(),
         }
     }
-    let mut out = Vec::new();
-    while n.tcp_buf.len() >= 4 {
-        let len = u32::from_le_bytes(n.tcp_buf[..4].try_into().unwrap()) as usize;
-        if n.tcp_buf.len() < 4 + len {
-            break;
-        }
-        out.push(n.tcp_buf[4..4 + len].to_vec());
-        n.tcp_buf.drain(..4 + len);
-    }
-    out
 }
 
 /// Al salir de la sala, hacia la partida: el rato en la sala no cuenta para el reloj ni para dar al otro por perdido.
@@ -906,10 +938,11 @@ pub fn lobby_done(spent: Duration) {
     }
 }
 
+/// Al salir: avisa al otro (varias veces, por si se pierde alguno).
 pub fn bye() {
     let Some(s) = net() else { return };
     for _ in 0..3 {
-        let _ = s.sock.send(&[BYE]);
+        s.link.send(&[BYE]);
     }
 }
 
