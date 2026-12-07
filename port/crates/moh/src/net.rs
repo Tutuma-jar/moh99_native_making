@@ -48,7 +48,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use crate::link::{read_msg, write_msg, Direct, Link, Relayed};
+use crate::link::{Direct, Link, Relayed};
+use moh_relay::proto::{put_str, read_msg, write_msg, Ask, Cur};
 use crate::mouse::Mouse;
 
 const MAGIC: &[u8; 8] = b"MOHNET\0\0";
@@ -197,50 +198,24 @@ fn env_num<T: std::str::FromStr>(name: &str, default: T) -> T {
     std::env::var(name).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(default)
 }
 
+/// Una variable de entorno puesta y que no es 0.
+fn env_flag(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|v| !v.is_empty() && v != "0")
+}
+
+/// El nombre de la sala en el servidor: `MOH_ROOM_NAME` o «Partida de» y el nombre del PC.
+fn room_name() -> String {
+    std::env::var("MOH_ROOM_NAME").ok().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| {
+        format!("Partida de {}", std::env::var("COMPUTERNAME").unwrap_or_else(|_| "alguien".into()))
+    })
+}
+
 fn fail(msg: &str) -> ! {
     crate::log!("red: {msg}");
     std::process::exit(2);
 }
 
 // --- Mensajes del saludo.
-
-/// Lector de un mensaje.
-struct Cur<'a>(&'a [u8]);
-
-impl Cur<'_> {
-    fn take(&mut self, n: usize) -> Option<&[u8]> {
-        if self.0.len() < n {
-            return None;
-        }
-        let (a, b) = self.0.split_at(n);
-        self.0 = b;
-        Some(a)
-    }
-    fn u8(&mut self) -> Option<u8> {
-        Some(self.take(1)?[0])
-    }
-    fn u16(&mut self) -> Option<u16> {
-        Some(u16::from_le_bytes(self.take(2)?.try_into().ok()?))
-    }
-    fn u32(&mut self) -> Option<u32> {
-        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
-    }
-    fn i32(&mut self) -> Option<i32> {
-        Some(i32::from_le_bytes(self.take(4)?.try_into().ok()?))
-    }
-    fn u64(&mut self) -> Option<u64> {
-        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
-    }
-    fn str(&mut self) -> Option<String> {
-        let n = self.u16()? as usize;
-        Some(String::from_utf8_lossy(self.take(n)?).into_owned())
-    }
-}
-
-fn put_str(out: &mut Vec<u8>, s: &str) {
-    out.extend_from_slice(&(s.len() as u16).to_le_bytes());
-    out.extend_from_slice(s.as_bytes());
-}
 
 /// Lo que comprueba el saludo: la huella del juego y la del disco.
 fn fingerprints() -> (u64, u64) {
@@ -270,9 +245,15 @@ pub fn init() {
             let (tx, rx) = std::sync::mpsc::channel();
             let shown = match relay {
                 Some(r) => {
-                    let link = Relayed::connect(&r, Some(2), None).unwrap_or_else(|e| fail(&e));
+                    let name = room_name();
+                    let ask = Ask::Create { max: 2, name: name.clone(), public: !env_flag("MOH_ROOM_PRIVATE") };
+                    let link = Relayed::connect(&r, &ask).unwrap_or_else(|e| fail(&e));
                     let code = link.code().to_string();
-                    crate::log!("red: sala {code} en el servidor {r}: el otro se une con ese código");
+                    crate::log!(
+                        "red: sala {code} «{}» en el servidor {r}{}: el otro se une con ese código",
+                        name,
+                        if env_flag("MOH_ROOM_PRIVATE") { ", privada" } else { "" }
+                    );
                     std::thread::spawn(move || {
                         let _ = tx.send(relay_host_handshake(link));
                     });
@@ -515,6 +496,8 @@ fn host_handshake(bind: SocketAddr) -> Handshake {
     let udp = UdpSocket::bind(bind).unwrap_or_else(|e| fail(&format!("no puedo escuchar en {bind} (UDP): {e}")));
     let delay = host_delay();
     crate::log!("red: esperando al otro jugador en el puerto {port}");
+    // Mientras se espera, el lanzador de otro PC de la red local la encuentra (lan.rs); deja de contestar al volver.
+    let _lan = crate::lan::announce(bind);
     loop {
         let Ok((mut tcp, from)) = listener.accept() else {
             continue;
@@ -635,7 +618,7 @@ fn relay_host_handshake(mut link: Relayed) -> Handshake {
 fn relay_join_handshake(relay: &str, code: &str) -> Handshake {
     let code = code.trim().to_ascii_uppercase();
     crate::log!("red: uniéndome a la sala {code} del servidor {relay}");
-    let mut link = Relayed::connect(relay, None, Some(&code)).unwrap_or_else(|e| fail(&e));
+    let mut link = Relayed::connect(relay, &Ask::Join(code.clone())).unwrap_or_else(|e| fail(&e));
     if let Err(e) = link.send_msg(&hello()) {
         fail(&format!("no puedo saludar al anfitrión: {e}"));
     }

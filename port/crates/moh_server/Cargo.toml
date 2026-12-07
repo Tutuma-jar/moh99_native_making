@@ -1,0 +1,15 @@
+# La ventana del servidor de partidas («Servidor de Medal of Honor.exe» en la carpeta portátil): el servidor de
+# crates/moh_relay con su ventana, para encenderlo en un PC de casa sin tocar nada técnico (abre el puerto del router,
+# enseña la dirección para los jugadores y las salas). Ver port/README.md.
+[package]
+name = "moh_server"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "moh_server"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow"] }
+moh_relay = { path = "../moh_relay" }

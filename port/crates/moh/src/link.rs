@@ -1,42 +1,31 @@
 //! El transporte de la red (net.rs), detrás de un trait para poder cambiarlo: ahora UDP y TCP, directos o por el
-//! servidor intermedio (crates/moh_relay); más adelante WebSocket o WebRTC en el navegador.
+//! servidor de partidas (crates/moh_relay); más adelante WebSocket o WebRTC en el navegador.
 //!
 //! Un `Link` da dos canales con el otro PC:
 //! - datagramas (los mandos y las huellas): sin esperar, pueden perderse o llegar desordenados;
 //! - mensajes (el saludo y la sala de espera): llegan todos y en orden; si el otro se va, dan error.
 //!
-//! **El servidor intermedio** (`MOH_RELAY=ip:puerto`): los dos PCs se conectan a él, que reenvía lo de uno al otro.
-//! Ninguno tiene que abrir puertos en su router, y el que se une no necesita la IP del otro: el anfitrión crea una sala
-//! y el servidor le da un código, que es lo que se pasa al otro. El protocolo (el mismo en crates/moh_relay):
-//! - Por TCP, mensajes con su longitud (u32) delante. El primero, del cliente: `RELAY_MAGIC`, versión (u32) y `C` con
-//!   el máximo de jugadores (u8), para crear una sala, o `J` y el código (u16 de longitud y texto), para unirse. El
-//!   servidor contesta `O`, el puesto (u8), el código y la ficha para UDP (u64), o `E` y por qué no.
-//! - Luego, del cliente: destino (u8; `ALL`, a todos los demás) y el mensaje; del servidor: quién lo manda (u8) y el
-//!   mensaje. Con quién lo manda `RELAY`, es un aviso del servidor: `+` y el puesto (ha entrado alguien) o `-` y el
-//!   puesto (se ha ido).
-//! - Por UDP, al mismo puerto: del cliente, la ficha (u64), el destino (u8) y el datagrama; del servidor, quién lo manda
-//!   (u8) y el datagrama. Con destino `RELAY` y sin datagrama, el servidor aprende desde dónde manda el cliente y
-//!   contesta `RELAY` (vale como latido para el router).
+//! **El servidor de partidas** (`MOH_RELAY=ip:puerto`, crates/moh_relay): los dos PCs se conectan a él, que reenvía lo
+//! de uno al otro. Ninguno tiene que abrir puertos en su router, y el que se une no necesita la IP del otro: el
+//! anfitrión crea una sala (con nombre, y en la lista del servidor si es pública) y el servidor le da un código, con el
+//! que se une el otro. El protocolo está en `moh_relay::proto`.
 
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
+use std::net::{SocketAddr, TcpStream, UdpSocket};
 use std::time::{Duration, Instant};
 
-pub const RELAY_MAGIC: &[u8; 8] = b"MOHRELAY";
-pub const RELAY_VERSION: u32 = 1;
-/// Destino: todos los demás de la sala.
-pub const ALL: u8 = 0xFF;
-/// Quién lo manda: el servidor (o destino: el servidor).
-pub const RELAY: u8 = 0xFE;
+pub use moh_relay::proto::{read_msg, write_msg};
+use moh_relay::proto::{self, Ask, ALL, RELAY};
 
 pub trait Link: Send {
     /// Manda un datagrama (sin esperar; si no cabe, se pierde).
     fn send(&mut self, p: &[u8]);
     /// Un datagrama que haya llegado, sin esperar.
     fn recv(&mut self, buf: &mut [u8]) -> Option<usize>;
-    /// Manda un mensaje. Error: el otro se ha ido (`NotConnected`: el otro ha salido, pero el servidor sigue).
+    /// Manda un mensaje. Error: el otro se ha ido.
     fn send_msg(&mut self, m: &[u8]) -> io::Result<()>;
-    /// Un mensaje que haya llegado, sin esperar. Error: el otro se ha ido.
+    /// Un mensaje que haya llegado, sin esperar. Error: el otro se ha ido (`NotConnected`: el otro ha salido, pero el
+    /// servidor sigue).
     fn poll_msg(&mut self) -> io::Result<Option<Vec<u8>>>;
     /// Las direcciones del jugador 1 y del 2, para enseñarlas (o lo que haya en su lugar).
     fn ips(&self) -> [String; 2];
@@ -54,25 +43,6 @@ pub trait Link: Send {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
-}
-
-// --- Mensajes con su longitud delante, por una conexión TCP.
-
-pub fn write_msg(s: &mut TcpStream, body: &[u8]) -> io::Result<()> {
-    s.write_all(&(body.len() as u32).to_le_bytes())?;
-    s.write_all(body)
-}
-
-pub fn read_msg(s: &mut TcpStream) -> io::Result<Vec<u8>> {
-    let mut n = [0u8; 4];
-    s.read_exact(&mut n)?;
-    let n = u32::from_le_bytes(n) as usize;
-    if n > 1 << 20 {
-        return Err(io::Error::new(ErrorKind::InvalidData, "mensaje demasiado grande"));
-    }
-    let mut b = vec![0u8; n];
-    s.read_exact(&mut b)?;
-    Ok(b)
 }
 
 /// Una conexión TCP que no espera, con lo que ha llegado y aún no forma un mensaje entero.
@@ -202,49 +172,17 @@ pub struct Relayed {
     inb: Vec<u8>,
 }
 
-/// Lo que contesta el servidor al entrar.
-fn relay_reply(m: &[u8]) -> Result<(u8, String, u64), String> {
-    match m.split_first() {
-        Some((b'O', r)) if r.len() >= 3 => {
-            let slot = r[0];
-            let n = u16::from_le_bytes([r[1], r[2]]) as usize;
-            let code = r.get(3..3 + n).ok_or("respuesta corta")?;
-            let token = r.get(3 + n..11 + n).ok_or("respuesta corta")?;
-            Ok((slot, String::from_utf8_lossy(code).into_owned(), u64::from_le_bytes(token.try_into().unwrap())))
-        }
-        Some((b'E', why)) => Err(String::from_utf8_lossy(why).into_owned()),
-        _ => Err("respuesta que no entiendo".into()),
-    }
-}
-
 impl Relayed {
-    /// Entra en el servidor `addr`: crea una sala de `create` jugadores como mucho o se une a la del código `join`.
-    pub fn connect(addr: &str, create: Option<u8>, join: Option<&str>) -> Result<Relayed, String> {
-        let sa: SocketAddr = addr
-            .to_socket_addrs()
-            .ok()
-            .and_then(|mut a| a.next())
-            .ok_or_else(|| format!("no entiendo la dirección del servidor «{addr}» (ip:puerto)"))?;
+    /// Entra en el servidor `addr` con la petición `ask` (crear una sala o unirse a una).
+    pub fn connect(addr: &str, ask: &Ask) -> Result<Relayed, String> {
+        let sa = proto::resolve(addr)?;
         let mut tcp = TcpStream::connect_timeout(&sa, Duration::from_secs(5))
             .map_err(|e| format!("no puedo conectar con el servidor {sa}: {e}"))?;
         let _ = tcp.set_read_timeout(Some(Duration::from_secs(10)));
-        let mut hi = RELAY_MAGIC.to_vec();
-        hi.extend_from_slice(&RELAY_VERSION.to_le_bytes());
-        match (create, join) {
-            (Some(n), _) => {
-                hi.push(b'C');
-                hi.push(n);
-            }
-            (None, Some(code)) => {
-                hi.push(b'J');
-                hi.extend_from_slice(&(code.len() as u16).to_le_bytes());
-                hi.extend_from_slice(code.as_bytes());
-            }
-            _ => return Err("ni crear ni unirse".into()),
-        }
+        let hi = ask.encode();
         write_msg(&mut tcp, &hi).map_err(|e| format!("el servidor {sa}: {e}"))?;
         let reply = read_msg(&mut tcp).map_err(|e| format!("el servidor {sa} no contesta: {e}"))?;
-        let (_slot, code, token) = relay_reply(&reply).map_err(|e| format!("el servidor {sa}: {e}"))?;
+        let (_slot, code, token) = proto::decode_reply(&reply).map_err(|e| format!("el servidor {sa}: {e}"))?;
         // UDP: que el servidor sepa desde dónde mandamos (puede ir por un router).
         let udp = UdpSocket::bind(("0.0.0.0", 0)).map_err(|e| format!("UDP: {e}"))?;
         udp.connect(sa).map_err(|e| format!("UDP con {sa}: {e}"))?;

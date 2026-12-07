@@ -1,10 +1,15 @@
-# El servidor intermedio de la red (fase 7): reenvía entre los PCs de una sala lo que se mandan, para jugar sin abrir
-# puertos en el router. Sin el juego ni nada gráfico: se puede compilar para Linux y dejar en un servidor. El protocolo,
-# en port/crates/moh/src/link.rs.
+# El servidor de partidas de la red (fase 7): salas con código y lista de partidas; reenvía entre los PCs de una sala
+# lo que se mandan, para jugar sin abrir puertos en el router. Sin el juego ni nada gráfico: se puede compilar para
+# Linux y dejar en un servidor. La biblioteca (el protocolo, el servidor y UPnP) la usan también el juego, el lanzador
+# y la ventana del servidor (crates/moh_server).
 [package]
 name = "moh_relay"
 version = "0.1.0"
 edition = "2021"
+
+[lib]
+name = "moh_relay"
+path = "src/lib.rs"
 
 [[bin]]
 name = "moh_relay"

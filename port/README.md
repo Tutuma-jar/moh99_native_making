@@ -182,33 +182,47 @@ $env:MOH_JOIN="192.168.1.20:7777"; .\target\i686-pc-windows-msvc\release\moh.exe
   con el código 4.
 - Para probar: `MOH_NET_LAG=ms` retrasa lo que manda ese PC, `MOH_NET_LOSS=n` tira el n % de sus paquetes y
   `MOH_NET_TEST_DESYNC=n` cambia un byte de su memoria en el retrazado n.
-- **Por un servidor intermedio** (`crates/moh_relay`), para jugar sin abrir puertos en el router y sin pasarse la
-  IP: los dos PCs se conectan al servidor, que reenvía lo de uno al otro. El anfitrión crea una sala y el servidor le
-  da un código de cuatro letras (sale en la pantalla de espera, en `moh.log` y en el lanzador); el otro se une con ese
-  código.
+- **Por un servidor de partidas** (`crates/moh_relay`), para jugar sin abrir puertos en el router y sin pasarse la
+  IP: los PCs se conectan al servidor, que reenvía lo de uno al otro. El anfitrión crea una sala con nombre
+  (`MOH_ROOM_NAME`; si no, «Partida de» y el nombre del PC) y sale en la lista del servidor, donde los demás la ven
+  en el lanzador y entran con un clic; `MOH_ROOM_PRIVATE=1` no la pone en la lista. Cada sala tiene además un código
+  de cuatro letras (sale en la pantalla de espera, en `moh.log` y en el lanzador) para unirse con él.
 
   ```powershell
-  .\target\i686-pc-windows-msvc\release\moh_relay.exe 7777    # el servidor (TCP y UDP)
+  .\target\i686-pc-windows-msvc\release\moh_relay.exe 7777 --nombre "Mi servidor"   # el servidor (TCP y UDP)
   $env:MOH_RELAY="servidor:7777"; $env:MOH_HOST=1; $env:MOH_LOBBY=1; .\target\i686-pc-windows-msvc\release\moh.exe
   $env:MOH_RELAY="servidor:7777"; $env:MOH_JOIN="ABCD"; .\target\i686-pc-windows-msvc\release\moh.exe
   ```
 
-  El servidor no sabe nada del juego (no necesita el disco) y solo usa la biblioteca estándar de Rust, así que se
-  compila igual para Linux (`cargo build --release -p moh_relay --target x86_64-unknown-linux-gnu`). Salas de hasta 16
-  puestos, aunque el juego de momento las pide de 2. Cada mando pasa dos veces por la red (ida al servidor y vuelta),
-  así que con un servidor lejos el retardo sube; con rollback se nota menos.
-
-  Por dentro, `net.rs` habla con el otro PC a través de un `Link` (`src/link.rs`): datagramas (los mandos y las
-  huellas, que pueden perderse) y mensajes (el saludo y la sala de espera, que llegan todos y en orden). Hay dos: el
-  directo (UDP y TCP) y el del servidor; el de WebSocket o WebRTC, para el navegador, será otro. El protocolo del
-  servidor está al principio de `link.rs`.
+  - **La ventana del servidor** (`crates/moh_server`, «Servidor de Medal of Honor.exe» en la carpeta portátil), para
+    encenderlo en un PC de casa: el nombre y el puerto, y el botón Encender. Al encender pide al router que abra el
+    puerto en TCP y UDP (UPnP) y le pregunta su IP pública, que enseña como la dirección para los jugadores (y la de
+    la red local); al apagar, lo cierra. Si el router no tiene una IP pública (CG-NAT, u otro router delante), lo
+    dice: desde Internet no se llega a ese PC. Mira también si el cortafuegos de Windows deja entrar al servidor y, si
+    no, lo arregla con un botón (pide permiso de administrador). Enseña las salas abiertas y lo que pasa. Lo elegido
+    va en `servidor.ini`; «Encender al abrir» o `--encender` lo enciende al abrirse.
+  - **Sin ventana** (`moh_relay`), para un servidor alquilado: lee el mismo `servidor.ini` si está junto a él;
+    `--upnp` abre el router y `--router` solo dice si el router deja abrir puertos y si su IP es pública. Solo usa la
+    biblioteca estándar de Rust, así que se compila igual para Linux
+    (`cargo build --release -p moh_relay --target x86_64-unknown-linux-gnu`).
+  - El servidor no sabe nada del juego (no necesita el disco). Salas de hasta 16 puestos, aunque el juego de momento
+    las pide de 2; en la lista salen las públicas con sitio. Cada mando pasa dos veces por la red (ida al servidor y
+    vuelta), así que con un servidor lejos el retardo sube; con rollback se nota menos.
+  - Por dentro, `net.rs` habla con el otro PC a través de un `Link` (`src/link.rs`): datagramas (los mandos y las
+    huellas, que pueden perderse) y mensajes (el saludo y la sala de espera, que llegan todos y en orden). Hay dos: el
+    directo (UDP y TCP) y el del servidor. El protocolo, compartido por el juego, el lanzador y el servidor, está en
+    `crates/moh_relay/src/proto.rs`; sus mensajes son los mismos que irán por WebSocket para jugar en el navegador.
+- **En la red local, sin escribir la IP:** mientras el anfitrión espera (conexión directa), contesta a las búsquedas
+  que llegan por UDP al puerto 7778 (`src/lan.rs`), y el lanzador del otro PC enseña las partidas de la red para
+  entrar con un clic. Va por pregunta y respuesta para que el cortafuegos no pregunte por el lanzador. `MOH_NAME`
+  cambia el nombre que se ve (si no, el del PC) y `MOH_LAN=0` no contesta.
 
 ## Carpeta portátil
 
 `tools\portable.ps1` arma `port\dist\MedalOfHonor`, una carpeta que se copia a otro PC tal cual: el lanzador
 (`Medal of Honor.exe`), `moh.exe`, `moh_engine.dll`, `moh_gfx.dll`, el runtime de Visual C++ de 32 bits
-(`vcruntime140.dll`, de las Build Tools: no todos los Windows lo traen), el servidor intermedio (`moh_relay.exe`, para
-quien lo quiera tener en marcha) y un `LEEME.txt`.
+(`vcruntime140.dll`, de las Build Tools: no todos los Windows lo traen), el servidor de partidas con su ventana
+(`Servidor de Medal of Honor.exe`) y sin ella (`moh_relay.exe`), y un `LEEME.txt`.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File port\tools\portable.ps1 -ConDisco
@@ -220,8 +234,9 @@ busca el disco primero junto a sí mismo.
 
 El lanzador (`crates/moh_launcher`, con egui) elige cómo jugar: en un PC, crear partida en red (enseña la IP local
 de este PC y deja elegir el puerto, el retardo, automático por defecto, y el rollback) o unirse (la IP y el puerto del
-otro); o, en los dos casos, por un servidor intermedio (su dirección; el anfitrión ve el código de la sala al crearla
-y el otro lo escribe); y las opciones (ratón y
+otro, o la partida de la lista de las que hay en la red local); o, en los dos casos, por un servidor de partidas
+(su dirección; el anfitrión pone nombre a su partida, o la hace privada, y el otro la elige en la lista del servidor o
+escribe su código); y las opciones (ratón y
 teclado con su sensibilidad, panorámico, perspectiva, resolución, sin GPU). Arranca `moh.exe` con las variables de
 entorno de arriba (en red, con la sala de espera: `MOH_LOBBY=1`) y, mientras el juego está abierto, enseña lo último
 que `moh.log` dice de la red; al cerrarse el juego, dice por qué (el otro ha salido, no contesta, no le deja entrar…). Lo elegido se

@@ -16,7 +16,10 @@
 use eframe::egui;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+use moh_relay::proto::{self, LanGame, RoomInfo};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -35,6 +38,9 @@ struct Settings {
     relay: bool,
     relay_addr: String,
     room: String,
+    /// Al crear por el servidor: el nombre de la sala y si sale en la lista.
+    room_name: String,
+    room_private: bool,
     /// Rollback en vez de esperar al otro (lo decide el anfitrión).
     rollback: bool,
     mouse: bool,
@@ -59,6 +65,8 @@ impl Default for Settings {
             relay: false,
             relay_addr: String::new(),
             room: String::new(),
+            room_name: String::new(),
+            room_private: false,
             rollback: false,
             mouse: false,
             sens: 1.0,
@@ -100,6 +108,8 @@ impl Settings {
                 "servidor" => s.relay = b,
                 "servidor_dir" => s.relay_addr = v.into(),
                 "sala" => s.room = v.into(),
+                "nombre_sala" => s.room_name = v.into(),
+                "sala_privada" => s.room_private = b,
                 "rollback" => s.rollback = b,
                 "raton" => s.mouse = b,
                 "sensibilidad" => s.sens = v.parse().unwrap_or(1.0),
@@ -123,7 +133,7 @@ impl Settings {
         };
         let b = |x: bool| if x { "1" } else { "0" };
         let text = format!(
-            "modo={mode}\npuerto={}\nip={}\npuerto_otro={}\nretardo_red={}\nservidor={}\nservidor_dir={}\nsala={}\nrollback={}\nraton={}\nsensibilidad={}\ninvertir={}\n\
+            "modo={mode}\npuerto={}\nip={}\npuerto_otro={}\nretardo_red={}\nservidor={}\nservidor_dir={}\nsala={}\nnombre_sala={}\nsala_privada={}\nrollback={}\nraton={}\nsensibilidad={}\ninvertir={}\n\
              panoramico={}\nperspectiva={}\nescala={}\nsoftware={}\ndisco={}\n",
             self.host_port,
             self.join_ip,
@@ -132,6 +142,8 @@ impl Settings {
             b(self.relay),
             self.relay_addr,
             self.room,
+            self.room_name,
+            b(self.room_private),
             b(self.rollback),
             b(self.mouse),
             self.sens,
@@ -178,8 +190,58 @@ struct App {
     status: String,
     status_bad: bool,
     ip: Option<String>,
-    /// El código de la sala en el servidor intermedio, cuando este PC la ha creado.
+    /// El código de la sala en el servidor, cuando este PC la ha creado.
     room: Option<String>,
+    search: Arc<Mutex<Search>>,
+}
+
+/// Qué se busca (lo pone la ventana en cada fotograma) y lo encontrado (lo pone el hilo que busca).
+#[derive(Default)]
+struct Search {
+    want: Option<Want>,
+    /// Lo encontrado y para qué búsqueda.
+    lan: Vec<LanGame>,
+    relay: Option<Result<(String, Vec<RoomInfo>), String>>,
+    done_for: Option<Want>,
+}
+
+#[derive(Clone, PartialEq)]
+enum Want {
+    Lan,
+    Relay(String),
+}
+
+/// Busca cada dos segundos lo que pida la ventana.
+fn searcher(search: Arc<Mutex<Search>>, ip: Option<std::net::Ipv4Addr>) {
+    loop {
+        let want = search.lock().unwrap().want.clone();
+        match want.clone() {
+            None => {
+                std::thread::sleep(Duration::from_millis(200));
+                continue;
+            }
+            Some(Want::Lan) => {
+                let found = proto::lan_search(ip, Duration::from_millis(700));
+                let mut s = search.lock().unwrap();
+                s.lan = found;
+                s.done_for = want;
+            }
+            Some(Want::Relay(addr)) => {
+                let r = proto::fetch_list(&addr, Duration::from_secs(3));
+                let mut s = search.lock().unwrap();
+                s.relay = Some(r);
+                s.done_for = want;
+            }
+        }
+        // Hasta dos segundos, o menos si cambia lo que se busca.
+        let t0 = std::time::Instant::now();
+        while t0.elapsed() < Duration::from_secs(2) && {
+            let s = search.lock().unwrap();
+            s.want == s.done_for
+        } {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
 }
 
 impl App {
@@ -236,6 +298,14 @@ impl App {
                 cmd.env("MOH_HOST", host).env("MOH_NET_DELAY", s.delay.to_string()).env("MOH_LOBBY", "1");
                 if s.rollback {
                     cmd.env("MOH_ROLLBACK", "1");
+                }
+                if s.relay {
+                    if !s.room_name.trim().is_empty() {
+                        cmd.env("MOH_ROOM_NAME", s.room_name.trim());
+                    }
+                    if s.room_private {
+                        cmd.env("MOH_ROOM_PRIVATE", "1");
+                    }
                 }
             }
             Mode::Join if s.relay => {
@@ -294,6 +364,67 @@ impl App {
         }
     }
 
+    /// Las partidas del servidor; devuelve el código de la que se ha pulsado.
+    fn relay_list(&self, ui: &mut egui::Ui) -> Option<String> {
+        let s = self.search.lock().unwrap();
+        let fresh = s.done_for == s.want;
+        let mut pick = None;
+        match (&s.relay, fresh) {
+            (Some(Ok((server, rooms))), true) => {
+                ui.strong(format!("Partidas en «{server}»"));
+                if rooms.is_empty() {
+                    ui.label("Ninguna esperando ahora. Crea tú una, o espera a que alguien la cree.");
+                }
+                egui::Grid::new("rooms").num_columns(3).striped(true).show(ui, |ui| {
+                    for r in rooms {
+                        ui.label(&r.name);
+                        ui.label(format!("{}/{}", r.players, r.max));
+                        if ui.button("Entrar").clicked() {
+                            pick = Some(r.code.clone());
+                        }
+                        ui.end_row();
+                    }
+                });
+            }
+            (Some(Err(e)), true) => {
+                ui.colored_label(ui.visuals().error_fg_color, format!("El servidor: {e}"));
+            }
+            _ if self.s.relay_addr.trim().is_empty() => {
+                ui.label("Pon la dirección del servidor para ver sus partidas.");
+            }
+            _ => {
+                ui.label("Preguntando al servidor…");
+            }
+        }
+        ui.add_space(4.0);
+        pick
+    }
+
+    /// Las partidas de la red local; devuelve la dirección de la que se ha pulsado.
+    fn lan_list(&self, ui: &mut egui::Ui) -> Option<std::net::SocketAddr> {
+        let s = self.search.lock().unwrap();
+        let mut pick = None;
+        if s.done_for != Some(Want::Lan) {
+            ui.label("Buscando partidas en tu red…");
+        } else if s.lan.is_empty() {
+            ui.label("En tu red no hay nadie esperando (el otro tiene que darle antes a «Crear partida en red»).");
+        } else {
+            ui.strong("Partidas en tu red");
+            egui::Grid::new("lan").num_columns(3).striped(true).show(ui, |ui| {
+                for g in &s.lan {
+                    ui.label(&g.name);
+                    ui.monospace(g.addr.to_string());
+                    if ui.button("Entrar").clicked() {
+                        pick = Some(g.addr);
+                    }
+                    ui.end_row();
+                }
+            });
+        }
+        ui.add_space(4.0);
+        pick
+    }
+
     fn set_status(&mut self, msg: &str, bad: bool) {
         self.status = msg.to_string();
         self.status_bad = bad;
@@ -340,6 +471,21 @@ impl App {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll();
+        let want = match self.s.mode {
+            Mode::Join if self.child.is_none() && self.s.relay => {
+                Some(Want::Relay(self.s.relay_addr.trim().to_string())).filter(|_| !self.s.relay_addr.trim().is_empty())
+            }
+            Mode::Join if self.child.is_none() => Some(Want::Lan),
+            _ => None,
+        };
+        let mut s = self.search.lock().unwrap();
+        if s.want != want {
+            s.want = want.clone();
+        }
+        drop(s);
+        if want.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
         if self.child.is_some() {
             ctx.request_repaint_after(Duration::from_millis(300));
         }
@@ -368,6 +514,18 @@ impl eframe::App for App {
                         Mode::Host => {
                             relay_ui(ui, &mut self.s);
                             egui::Grid::new("host").num_columns(2).show(ui, |ui| {
+                                if self.s.relay {
+                                    ui.label("Nombre de la partida:");
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut self.s.room_name)
+                                            .hint_text("Partida de …")
+                                            .desired_width(200.0),
+                                    );
+                                    ui.end_row();
+                                    ui.label("");
+                                    ui.checkbox(&mut self.s.room_private, "Privada (no sale en la lista; solo con el código)");
+                                    ui.end_row();
+                                }
                                 if !self.s.relay {
                                     ui.label("Puerto:");
                                     ui.add(egui::TextEdit::singleline(&mut self.s.host_port).desired_width(80.0));
@@ -414,14 +572,14 @@ impl eframe::App for App {
                             });
                             if self.s.relay {
                                 ui.label(
-                                    "Al darle a Jugar, el servidor te da el código de la sala (sale aquí abajo): \
-                                     pásaselo al otro.",
+                                    "Al darle a Jugar, tu partida sale en la lista del servidor y los demás entran con \
+                                     un clic. También tiene un código (sale aquí abajo), para pasárselo a alguien.",
                                 );
                             } else {
                                 ui.label(
                                     "Por Internet: el otro usa tu IP pública, y tienes que abrir el puerto (TCP y UDP) \
                                      en tu router. Windows puede preguntar si dejas pasar al juego por el cortafuegos: \
-                                     sí. Sin abrir puertos: por un servidor intermedio.",
+                                     sí. Sin abrir puertos: por un servidor de partidas.",
                                 );
                             }
                             ui.label(
@@ -430,8 +588,12 @@ impl eframe::App for App {
                         }
                         Mode::Join if self.s.relay => {
                             relay_ui(ui, &mut self.s);
+                            if let Some(code) = self.relay_list(ui) {
+                                self.s.room = code;
+                                self.launch();
+                            }
                             egui::Grid::new("joinr").num_columns(2).show(ui, |ui| {
-                                ui.label("Código de la sala:");
+                                ui.label("O con el código:");
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.s.room).hint_text("ABCD").desired_width(80.0),
                                 );
@@ -442,8 +604,13 @@ impl eframe::App for App {
                         }
                         Mode::Join => {
                             relay_ui(ui, &mut self.s);
+                            if let Some(addr) = self.lan_list(ui) {
+                                self.s.join_ip = addr.ip().to_string();
+                                self.s.join_port = addr.port().to_string();
+                                self.launch();
+                            }
                             egui::Grid::new("join").num_columns(2).show(ui, |ui| {
-                                ui.label("IP del otro:");
+                                ui.label("O la IP del otro:");
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.s.join_ip)
                                         .hint_text("192.168.1.20")
@@ -556,7 +723,7 @@ impl eframe::App for App {
 
 /// La casilla del servidor intermedio y su dirección.
 fn relay_ui(ui: &mut egui::Ui, s: &mut Settings) {
-    ui.checkbox(&mut s.relay, "Por un servidor intermedio (sin abrir puertos en el router)");
+    ui.checkbox(&mut s.relay, "Por un servidor de partidas (sin abrir puertos en el router)");
     if s.relay {
         ui.horizontal(|ui| {
             ui.add_space(20.0);
@@ -576,7 +743,14 @@ fn room_code(line: &str) -> Option<&str> {
 fn main() -> eframe::Result {
     let dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
     let s = Settings::load(&dir.join("lanzador.ini"));
-    let mut app = App { dir, s, child: None, status: String::new(), status_bad: false, ip: local_ip(), room: None };
+    let ip = local_ip();
+    let search: Arc<Mutex<Search>> = Arc::default();
+    {
+        let search = search.clone();
+        let ip4 = ip.as_ref().and_then(|i| i.parse().ok());
+        std::thread::spawn(move || searcher(search, ip4));
+    }
+    let mut app = App { dir, s, child: None, status: String::new(), status_bad: false, ip, room: None, search };
     if std::env::args().any(|a| a == "--jugar") {
         app.launch();
     }

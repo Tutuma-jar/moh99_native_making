@@ -1254,6 +1254,7 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "minifb",
+ "moh_relay",
  "raw-window-handle",
  "serde_json",
 ]
@@ -1273,12 +1274,21 @@ name = "moh_launcher"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "moh_relay",
  "rfd",
 ]
 
 [[package]]
 name = "moh_relay"
 version = "0.1.0"
+
+[[package]]
+name = "moh_server"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "moh_relay",
+]
 
 [[package]]
 name = "moxcms"

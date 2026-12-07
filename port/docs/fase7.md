@@ -116,6 +116,16 @@ Lo que impide hoy llegar a eso:
      - el lanzador: rollback, y crear o unirse por el servidor (enseña el código de la sala).
      Probado con dos procesos por el servidor: sin red mala, lockstep sin esperas; con 60 ms y 5 % de pérdidas, con
      rollback; grabaciones iguales.
+   - **Hecho, la tercera parte** (2026-12-07): el servidor de partidas para todos:
+     - el protocolo, compartido, en `moh_relay::proto` (versión 2): salas con nombre, públicas o privadas, y la lista
+       de las que tienen sitio; los mensajes valen tal cual para WebSocket;
+     - el núcleo del servidor como biblioteca (`moh_relay::server`), con UPnP (`moh_relay::upnp`: abrir el puerto, la
+       IP pública y si es CG-NAT) y `servidor.ini`;
+     - la ventana del servidor (`crates/moh_server`) y el servidor sin ventana (`moh_relay`, para Linux);
+     - en el lanzador, la lista de partidas del servidor y la de la red local (`src/lan.rs`, pregunta y respuesta por
+       UDP en el 7778), para entrar con un clic.
+     Para la web faltará: la puerta WebSocket en el servidor (y un dominio con certificado, `wss://`) y la página de
+     partidas.
      Falta: entrar a mitad de partida (mandar un savestate al que llega: con 2 jugadores solo sirve para volver tras
      un corte, así que va con el paso 7) y probar en dos PCs de verdad.
 5. **Capa de plataforma y build wasm32:**

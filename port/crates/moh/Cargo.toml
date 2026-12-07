@@ -15,6 +15,7 @@ crate-type = ["cdylib"]
 [dependencies]
 minifb = "0.28"
 raw-window-handle = "0.6"
+moh_relay = { path = "../moh_relay" }
 
 [build-dependencies]
 cc = "1"

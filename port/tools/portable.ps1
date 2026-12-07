@@ -44,6 +44,7 @@ $files = @(
     @{ From = Join-Path $bin 'moh_gfx.dll'; To = 'moh_gfx.dll' },
     @{ From = Join-Path $bin 'moh_launcher.exe'; To = 'Medal of Honor.exe' },
     @{ From = Join-Path $bin 'moh_relay.exe'; To = 'moh_relay.exe' },
+    @{ From = Join-Path $bin 'moh_server.exe'; To = 'Servidor de Medal of Honor.exe' },
     @{ From = $vc.FullName; To = 'vcruntime140.dll' }
 )
 foreach ($f in $files) {
@@ -73,10 +74,13 @@ Abre «Medal of Honor.exe»: es el lanzador. Elige cómo jugar y pulsa Jugar.
   Si Windows pregunta si dejas pasar al juego por el cortafuegos, di que sí.
   Mientras esperas, el juego enseña tu IP. Cuando el otro se une, los dos pasáis a la sala de espera.
 - Unirse a una partida en red: pon la IP y el puerto del que la ha creado.
-- Por un servidor intermedio (marca la casilla, en crear o en unirse): no hay que abrir puertos ni pasarse la IP.
-  Los dos ponéis la dirección del servidor; el que crea la partida ve el código de la sala en el lanzador y se lo
-  pasa al otro, que lo escribe para unirse. El servidor es moh_relay.exe («moh_relay.exe 7777», en un PC con ese
-  puerto abierto en TCP y UDP).
+  En tu misma red no hace falta la IP: el lanzador enseña las partidas que esperan en la red, y se entra con un clic.
+- Por un servidor de partidas (marca la casilla, en crear o en unirse): no hay que abrir puertos ni pasarse la IP.
+  Los dos ponéis la dirección del servidor. El que crea la partida le pone nombre y sale en la lista del servidor;
+  los demás la ven en el lanzador y entran con un clic (o con el código de la sala, si es privada).
+- Para tener tu propio servidor: abre «Servidor de Medal of Honor.exe», ponle nombre y dale a Encender. Abre el
+  puerto del router solo (si el router lo permite) y te enseña la dirección que tienes que dar a los demás. Si
+  Windows pregunta por el cortafuegos, di que sí (o usa el botón Permitir de la ventana).
 - Rollback (al crear la partida, en pruebas): el juego no espera a los mandos del otro y corrige al llegar; los
   mandos responden antes, sobre todo por Internet.
 
