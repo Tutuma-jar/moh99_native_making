@@ -10,6 +10,7 @@
 //! sprites, el relleno (0x02) y las copias entre VRAM y RAM, con el área de dibujo y el desplazamiento. Sin dithering
 //! ni el bit de máscara (el juego no lo usa).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use crate::video::{VRAM, VRAM_H, VRAM_W};
 use std::ptr::addr_of_mut;
 
@@ -389,6 +390,11 @@ impl Gpu {
 
     fn command(&mut self, c: &[u32]) {
         let op = c[0] >> 24;
+        // Sin dibujar (rollback, `set_nodraw`): ni los rellenos ni las primitivas, en la VRAM ni en la tarjeta gráfica.
+        // Lo demás (el estado de la GPU, las copias y subidas a la VRAM) sigue igual.
+        if NODRAW.load(Ordering::Relaxed) && matches!(op, 0x02 | 0x20..=0x7F) {
+            return;
+        }
         let col = |w: u32| ((w & 0xFF) as i32, ((w >> 8) & 0xFF) as i32, ((w >> 16) & 0xFF) as i32);
         match op {
             0x02 => {
@@ -742,6 +748,36 @@ pub unsafe extern "C" fn ClearOTagR(ot: *mut u32, n: i32) -> *mut u32 {
         *ot.add(i) = if i == 0 { OT_END } else { ot.add(i - 1) as u32 & OT_END };
     }
     ot
+}
+
+/// Sin dibujar: el juego corre igual (monta sus tablas de ordenación, posa los modelos, mira qué se ve), pero la GPU no
+/// pinta las primitivas. Es lo que se ahorra al rehacer fotogramas en el rollback (casi todo el tiempo de un fotograma
+/// es pintar). Lo único que cambia es la VRAM: el juego no la lee (no usa StoreImage), así que su lógica sale igual.
+static NODRAW: AtomicBool = AtomicBool::new(false);
+
+pub fn set_nodraw(on: bool) {
+    NODRAW.store(on, Ordering::Relaxed);
+}
+
+/// `MOH_NODRAW` (para probar): `1` no dibuja nunca; `100-200,300-400`, en esos retrazados. Se llama al empezar cada
+/// retrazado `n`.
+pub fn nodraw_test(n: u32) {
+    static RANGES: std::sync::OnceLock<Vec<(u32, u32)>> = std::sync::OnceLock::new();
+    let r = RANGES.get_or_init(|| {
+        let Ok(v) = std::env::var("MOH_NODRAW") else { return Vec::new() };
+        if v.trim() == "1" {
+            return vec![(0, u32::MAX)];
+        }
+        v.split(',')
+            .filter_map(|p| {
+                let (a, b) = p.trim().split_once('-')?;
+                Some((a.parse().ok()?, b.parse().ok()?))
+            })
+            .collect()
+    });
+    if !r.is_empty() {
+        set_nodraw(r.iter().any(|&(a, b)| (a..=b).contains(&n)));
+    }
 }
 
 /// Recorre la lista de paquetes desde `ot` y ejecuta cada uno.

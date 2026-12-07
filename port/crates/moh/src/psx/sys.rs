@@ -31,6 +31,7 @@ pub fn tick() {
         crate::clock::advance(crate::clock::FRAME);
         let t2 = prof.is_some().then(std::time::Instant::now);
         let n = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
+        crate::psx::gpu::nodraw_test(n);
         crate::debug::tick(n);
         crate::video::present();
         let t3 = prof.is_some().then(std::time::Instant::now);

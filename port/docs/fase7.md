@@ -74,6 +74,15 @@ Lo que impide hoy llegar a eso:
      - El dibujo pasa a ser de solo lectura.
      - `Player_UpdateAim` fija su propia GTE.
    - Se comprueba que, con y sin dibujo, las huellas de la lógica sean iguales.
+   - **Hecho de otra forma, más sencilla** (2026-12-06). Medido: casi todo el coste es pintar píxeles (el
+     rasterizador y el espejo de la tarjeta gráfica), no montar el dibujo. Y el juego no lee la VRAM (no usa
+     StoreImage; MoveImage solo copia dentro de la VRAM). Así que no hace falta que el dibujo sea de solo lectura:
+     el C corre entero, con su pose, su visibilidad y sus tablas, y solo la GPU deja de pintar las primitivas
+     (`gpu::set_nodraw`; se siguen haciendo el estado de la GPU y las copias y subidas a la VRAM). Lo único que
+     cambia es la VRAM. Comprobado: una grabación entera repetida sin pintar da todas las huellas iguales salvo la
+     VRAM (`MOH_NODRAW=1 MOH_REPLAY_IGNORE=vram`), y cada retrazado cuesta 0,4-0,6 ms en vez de 6-7. Para el paso 4:
+     la huella que se cambian los PCs en red tiene que dejar fuera la VRAM, y al rehacer fotogramas no se presenta
+     ni sale sonido.
 3. **Savestates por memcpy (`savestate.rs`).**
    - Se guardan:
      - las regiones de `replay.rs` (RAM, overlay, scratch, VRAM, RAM de la SPU);

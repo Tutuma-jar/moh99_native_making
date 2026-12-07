@@ -381,12 +381,13 @@ pub fn on_vsync(n: u32) {
         return;
     };
     let names: Vec<&str> = regions().iter().map(|r| r.0).collect();
+    let ignore = ignored();
     let diff: Vec<&str> = r
         .map
         .iter()
         .zip(want)
         .zip(&r.rec.regions)
-        .filter(|((idx, w), _)| idx.is_some_and(|i| s.hashes[i] != **w))
+        .filter(|((idx, w), name)| idx.is_some_and(|i| s.hashes[i] != **w) && !ignore.iter().any(|g| g == *name))
         .map(|((idx, _), _)| names[idx.unwrap()])
         .collect();
     if diff.is_empty() {
@@ -398,6 +399,16 @@ pub fn on_vsync(n: u32) {
         crate::log!("reproducción: DIVERGENCIA en el retrazado {n}: {}", diff.join(", "));
         dump(n);
     }
+}
+
+/// `MOH_REPLAY_IGNORE=vram,spu`: regiones que no se comparan al repetir (por ejemplo, la VRAM con `MOH_NODRAW`).
+fn ignored() -> &'static [String] {
+    static I: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    I.get_or_init(|| {
+        std::env::var("MOH_REPLAY_IGNORE")
+            .map(|v| v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+            .unwrap_or_default()
+    })
 }
 
 /// La huella de toda la memoria del juego al principio de este retrazado (para comparar con el otro PC en red): la de

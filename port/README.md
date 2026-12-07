@@ -222,6 +222,9 @@ los datos de la unidad se quedan en C (Rust los usa como `extern`), para que la 
   menús sin manos. `MOH_PAD2=1` conecta el mando del puerto 2 desde el principio. `MOH_HIDDEN=1` esconde la ventana nada
   más abrirla y devuelve el foco a la que lo tenía, para que las pruebas sin manos no se pongan delante (el juego corre
   igual y las capturas salen igual).
+- `MOH_NODRAW=1` no pinta nada (`300-900,1500-1600`: en esos retrazados): el juego corre igual, solo la GPU deja de
+  pintar las primitivas (es lo que hará el rollback al rehacer fotogramas). `MOH_REPLAY_IGNORE=vram` no compara esas
+  regiones al repetir: así se comprueba que, sin pintar, la lógica sale igual.
 - `MOH_STEP=0`: en LEVEL2P, el bucle de siempre (los retrazados dentro de `Frame_Sync`) en vez del que lleva el motor
   (abajo). Sirve para comparar los dos con una grabación.
 - `MOH_DEBUG=spawn@1200,tp@1260,aim@1290,win@1500` hace cosas en esos retrazados con LEVEL o LEVEL2P cargado: matar al
@@ -384,6 +387,10 @@ repetida con el nuevo, y al revés, la memoria es la misma salvo, en 84 retrazad
 que quedan en el scratchpad (la pila de cada paso está 64 KB más abajo); con el nuevo, grabar y repetir da todas las
 huellas iguales. En red, dos procesos con 30 ms de retardo y un 5 % de pérdidas: grabaciones iguales byte a byte, sin
 desincronizarse. Una partida de 2 minutos acaba, enseña los resultados y vuelve a empezar la siguiente.
+Paso 2 hecho: simular sin pintar (`gpu::set_nodraw`, `MOH_NODRAW`). El juego no lee la VRAM, así que basta con que la
+GPU no pinte las primitivas; todo el C corre igual (tablas de ordenación, poses, lo que se ve). Repetida la misma
+grabación sin pintar ni un fotograma, todas las huellas salen iguales menos la VRAM, y cada retrazado cuesta 0,4-0,6 ms
+en vez de 6-7 (un fotograma del juego, unos 1,2 ms). Al volver a pintar, la imagen vuelve en un par de fotogramas.
 
 Fase 6 (jugar en red desde la pantalla partida) cerrada. Hecho: la pantalla partida se graba y se repite igual
 (2 399 retrazados de LEVEL2P desde la shell, con los dos jugadores andando, girando y disparando; grabada en tiempo
