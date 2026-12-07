@@ -28,7 +28,8 @@
 //! tarjeta (u32 longitud y bytes) y, por cada retrazado, los botones (u32: puerto 1 abajo, puerto 2 arriba), u8 de
 //! banderas (bit 0: mando 2 conectado; bit 1: modo ratón del jugador 1, mouse.rs; bit 2: el del jugador 2), lo que se
 //! ha movido el ratón (i32 x, i32 y; desde la versión 3, del jugador 1; desde la 4, también del 2, que en red, net.rs,
-//! tiene el suyo) y una huella u64 por región.
+//! tiene el suyo) y una huella u64 por región. Desde la versión 5, con el bit 3 de las banderas, detrás de las huellas
+//! van los 8 bytes de la configuración de la partida a dos que empieza en ese retrazado sin los menús (lobby.rs).
 
 use std::io::{Read, Write};
 use std::ptr::addr_of_mut;
@@ -37,9 +38,10 @@ use std::sync::OnceLock;
 use crate::mouse::Mouse;
 
 const MAGIC: &[u8; 8] = b"MOHREP\0\0";
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 /// Variables de entorno que cambian lo que hace el juego y viajan con la grabación.
-pub const ENV: &[&str] = &["MOH_DEBUG", "MOH_AUTOWIN", "MOH_LEVEL", "MOH_WIDE"];
+pub const ENV: &[&str] =
+    &["MOH_DEBUG", "MOH_AUTOWIN", "MOH_LEVEL", "MOH_WIDE", "MOH_FULLVIEW", "MOH_MATCH", "MOH_LOBBY", "MOH_CHEATS"];
 
 extern "C" {
     static mut port_ov_main_start: u8;
@@ -132,7 +134,10 @@ fn game_hash(mut d: Vec<u8>) -> Option<u64> {
     }
     let mut h = 0u64;
     for (name, _, size, raw) in &secs {
-        if [&b".text"[..], b".rdata", b".data"].iter().any(|n| name.starts_with(n) && name[n.len()..].iter().all(|&c| c == 0)) {
+        if [&b".text"[..], b".rdata", b".data"]
+            .iter()
+            .any(|n| name.starts_with(n) && name[n.len()..].iter().all(|&c| c == 0))
+        {
             h = (h ^ hash(d.get(*raw..raw + size)?)).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(17);
         }
     }
@@ -147,6 +152,8 @@ struct Recording {
     card: Vec<u8>,
     /// (botones, banderas, ratón de cada jugador, huellas) de cada retrazado.
     frames: Vec<(u32, u8, [(i32, i32); 2], Vec<u64>)>,
+    /// Las partidas a dos sin menús, en orden (desde la versión 5; None en las anteriores).
+    matches: Option<std::collections::VecDeque<crate::lobby::Match>>,
 }
 
 fn rd<const N: usize>(r: &mut impl Read) -> std::io::Result<[u8; N]> {
@@ -192,6 +199,7 @@ impl Recording {
         let n = u32::from_le_bytes(rd(r)?) as usize;
         let card = rd_bytes(r, n)?;
         let mut frames = Vec::new();
+        let mut matches = std::collections::VecDeque::new();
         let mice = match v {
             ..=2 => 0,
             3 => 1,
@@ -206,9 +214,13 @@ impl Recording {
                 *mm = (i32::from_le_bytes(rd(r)?), i32::from_le_bytes(rd(r)?));
             }
             let h = (0..regions.len()).map(|_| rd(r).map(u64::from_le_bytes)).collect::<Result<_, _>>()?;
+            if v >= 5 && f & 8 != 0 {
+                let c = rd::<8>(r)?;
+                matches.push_back(crate::lobby::Match::from_bytes(&c).ok_or_else(|| bad("partida que no vale"))?);
+            }
             frames.push((b, f, m, h));
         }
-        Ok(Recording { exe, regions, env, card, frames })
+        Ok(Recording { exe, regions, env, card, frames, matches: (v >= 5).then_some(matches) })
     }
 }
 
@@ -237,6 +249,8 @@ struct State {
     hashes: Vec<u64>,
     tick: u32,
     dump_at: Option<u32>,
+    /// Partida que ha empezado desde la última entrada grabada (va con la siguiente).
+    new_match: Option<crate::lobby::Match>,
 }
 
 static mut STATE: Option<State> = None;
@@ -330,7 +344,7 @@ pub fn init() {
         mode = Mode::Hash;
     }
     let _ = CARD.set(card.or_else(crate::net::card));
-    unsafe { STATE = Some(State { mode, hashes: Vec::new(), tick: 0, dump_at }) };
+    unsafe { STATE = Some(State { mode, hashes: Vec::new(), tick: 0, dump_at, new_match: None }) };
 }
 
 /// Guarda la memoria de las regiones en `volcado_<n>/` (una por archivo, y `regiones.txt` con su dirección).
@@ -363,7 +377,9 @@ pub fn on_vsync(n: u32) {
     if !r.same_exe {
         return;
     }
-    let Some(want) = r.rec.frames.get(n as usize).map(|f| &f.3) else { return };
+    let Some(want) = r.rec.frames.get(n as usize).map(|f| &f.3) else {
+        return;
+    };
     let names: Vec<&str> = regions().iter().map(|r| r.0).collect();
     let diff: Vec<&str> = r
         .map
@@ -388,11 +404,30 @@ pub fn on_vsync(n: u32) {
 /// las regiones que ya se ha calculado `on_vsync`, o la calcula.
 pub fn frame_hash() -> u64 {
     let s = state();
-    let fold = |h: &mut dyn Iterator<Item = u64>| h.fold(0u64, |a, x| (a ^ x).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(17));
+    let fold = |h: &mut dyn Iterator<Item = u64>| {
+        h.fold(0u64, |a, x| (a ^ x).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(17))
+    };
     if matches!(s.mode, Mode::Off) {
         fold(&mut regions().iter().map(|r| hash(r.1)))
     } else {
         fold(&mut s.hashes.iter().copied())
+    }
+}
+
+/// Si se está repitiendo una grabación que guarda las partidas sin menús: la siguiente (None si ya no hay más, y
+/// entonces va la shell). Si no, None.
+pub fn next_match() -> Option<Option<crate::lobby::Match>> {
+    match &mut state().mode {
+        Mode::Replay(r) => r.rec.matches.as_mut().map(|q| q.pop_front()),
+        _ => None,
+    }
+}
+
+/// Empieza una partida sin menús: se guarda con la entrada del siguiente retrazado.
+pub fn record_match(m: crate::lobby::Match) {
+    let s = state();
+    if matches!(s.mode, Mode::Record(_)) {
+        s.new_match = Some(m);
     }
 }
 
@@ -404,15 +439,19 @@ pub fn input(buttons: u32, pad2: bool, mice: [Mouse; 2]) -> (u32, bool, [Mouse; 
     match &mut s.mode {
         Mode::Off | Mode::Hash => (buttons, pad2, mice),
         Mode::Record(f) => {
-            let mut e = Vec::with_capacity(21 + 8 * s.hashes.len());
+            let mut e = Vec::with_capacity(29 + 8 * s.hashes.len());
             e.extend_from_slice(&buttons.to_le_bytes());
-            e.push(pad2 as u8 | (mice[0].on as u8) << 1 | (mice[1].on as u8) << 2);
+            let m = s.new_match.take();
+            e.push(pad2 as u8 | (mice[0].on as u8) << 1 | (mice[1].on as u8) << 2 | (m.is_some() as u8) << 3);
             for m in &mice {
                 e.extend_from_slice(&m.dx.to_le_bytes());
                 e.extend_from_slice(&m.dy.to_le_bytes());
             }
             for h in &s.hashes {
                 e.extend_from_slice(&h.to_le_bytes());
+            }
+            if let Some(m) = m {
+                e.extend_from_slice(&m.to_bytes());
             }
             if let Err(err) = f.write_all(&e) {
                 crate::log!("grabación: no se puede escribir: {err}");

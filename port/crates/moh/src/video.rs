@@ -59,7 +59,9 @@ fn button(name: &str) -> Option<u16> {
 }
 
 fn input_script() -> Vec<(u64, u64, u32)> {
-    let Ok(v) = std::env::var("MOH_INPUT") else { return Vec::new() };
+    let Ok(v) = std::env::var("MOH_INPUT") else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     for item in v.split(',').map(str::trim).filter(|s| !s.is_empty()) {
         let parsed = (|| {
@@ -161,6 +163,27 @@ pub fn present() {
     WINDOW.with(|cell| {
         let mut cell = cell.borrow_mut();
         let Some(st) = cell.as_mut() else { return };
+        show(st, None);
+        input(st);
+    });
+}
+
+/// Para las pantallas propias del motor (la sala de espera, lobby.rs), fuera del reloj del juego: enseña `rect` de la
+/// VRAM (x, y, ancho, alto) y devuelve los botones de este PC (el puerto 1 en los 16 bits bajos y el 2, sus teclas y su
+/// mando, en los altos), sin pasar por la red ni por la grabación.
+pub fn present_screen(rect: (i32, i32, i32, i32)) -> u32 {
+    WINDOW.with(|cell| {
+        let mut cell = cell.borrow_mut();
+        let Some(st) = cell.as_mut() else { return 0 };
+        let d = crate::psx::gpu::Display { x: rect.0, y: rect.1, w: rect.2, h: rect.3, rgb24: false, enabled: true };
+        show(st, Some(d));
+        local_buttons(st, 0)
+    })
+}
+
+/// Pinta en la ventana lo que enseña la GPU, o `over`, y atiende sus eventos (capturas, F1, cerrar, MOH_EXIT).
+fn show(st: &mut State, over: Option<crate::psx::gpu::Display>) {
+    {
         let w = &mut st.window;
         // Con el modo ratón en una misión, Esc pausa (mouse.rs).
         if !w.is_open() || (w.is_key_down(Key::Escape) && !crate::mouse::active()) {
@@ -172,7 +195,17 @@ pub fn present() {
             st.show_vram = !st.show_vram;
         }
         let vram = unsafe { &*std::ptr::addr_of!(VRAM) };
-        let d = crate::psx::gpu::display();
+        if w.is_key_pressed(Key::F3, KeyRepeat::No) {
+            crate::gfx::fullview_toggle();
+        }
+        let mut d = over.unwrap_or_else(crate::psx::gpu::display);
+        // Pantalla propia en la pantalla partida: el juego pone la pantalla en (0, 0) y aquí se enseña la vista de
+        // este jugador.
+        if let Some(y) = crate::gfx::fullview_y().filter(|_| over.is_none()) {
+            if d.y == 0 {
+                d.y = y;
+            }
+        }
         let shot = st.shots.contains(&(st.frame + 1)) || w.is_key_pressed(Key::F12, KeyRepeat::No);
         let (mut bw, mut bh) = (0, 0);
         if crate::gfx::active() {
@@ -219,12 +252,17 @@ pub fn present() {
             crate::net::bye();
             std::process::exit(0);
         }
-        input(st);
-    });
+    }
 }
 
 /// La pantalla (o la VRAM entera) desde la VRAM de la consola, en `st.buf`.
-fn draw_soft(st: &mut State, vram: &[u16; VRAM_W * VRAM_H], d: &crate::psx::gpu::Display, bw: &mut usize, bh: &mut usize) {
+fn draw_soft(
+    st: &mut State,
+    vram: &[u16; VRAM_W * VRAM_H],
+    d: &crate::psx::gpu::Display,
+    bw: &mut usize,
+    bh: &mut usize,
+) {
     {
         if st.show_vram {
             *bw = VRAM_W;
@@ -248,7 +286,11 @@ fn draw_soft(st: &mut State, vram: &[u16; VRAM_W * VRAM_H], d: &crate::psx::gpu:
                         let b = d.x as usize * 2 + x * 3;
                         let byte = |k: usize| {
                             let h = vram[row + ((k / 2) & (VRAM_W - 1))];
-                            if k & 1 == 0 { h & 0xFF } else { h >> 8 }
+                            if k & 1 == 0 {
+                                h & 0xFF
+                            } else {
+                                h >> 8
+                            }
                         };
                         ((byte(b) as u32) << 16) | ((byte(b + 1) as u32) << 8) | byte(b + 2) as u32
                     } else {
@@ -264,86 +306,7 @@ fn draw_soft(st: &mut State, vram: &[u16; VRAM_W * VRAM_H], d: &crate::psx::gpu:
 fn input(st: &mut State) {
     let player = crate::net::local_player();
     let (mouse_buttons, mouse) = crate::mouse::poll(&mut st.window, st.frame, player);
-    let b = {
-        let w = &st.window;
-        // Con el modo ratón en una misión, A, S, Q, W, 1 y 2 son suyas (WASD y lo demás, mouse.rs).
-        let modern = crate::mouse::active();
-        let keys = [
-            (Key::Up, btn::UP),
-            (Key::Down, btn::DOWN),
-            (Key::Left, btn::LEFT),
-            (Key::Right, btn::RIGHT),
-            (Key::Enter, btn::START),
-            (Key::Backspace, btn::SELECT),
-            (Key::Z, btn::CROSS),
-            (Key::X, btn::CIRCLE),
-            (Key::A, btn::SQUARE),
-            (Key::S, btn::TRIANGLE),
-            (Key::Q, btn::L1),
-            (Key::W, btn::R1),
-            (Key::Key1, btn::L2),
-            (Key::Key2, btn::R2),
-        ];
-        let keys2 = [
-            (Key::I, btn::UP),
-            (Key::K, btn::DOWN),
-            (Key::J, btn::LEFT),
-            (Key::L, btn::RIGHT),
-            (Key::Y, btn::START),
-            (Key::T, btn::SELECT),
-            (Key::N, btn::CROSS),
-            (Key::M, btn::CIRCLE),
-            (Key::H, btn::SQUARE),
-            (Key::U, btn::TRIANGLE),
-            (Key::Key7, btn::L1),
-            (Key::Key8, btn::R1),
-            (Key::Key9, btn::L2),
-            (Key::Key0, btn::R2),
-        ];
-        let mut b: u32 = mouse_buttons as u32;
-        for (k, bit) in keys {
-            if modern && matches!(k, Key::A | Key::S | Key::Q | Key::W | Key::Key1 | Key::Key2) {
-                continue;
-            }
-            if w.is_key_down(k) {
-                b |= bit as u32;
-            }
-        }
-        for (k, bit) in keys2 {
-            if w.is_key_down(k) {
-                b |= (bit as u32) << 16;
-            }
-        }
-        for &(f, d, bits) in &st.script {
-            if st.frame >= f && st.frame < f + d {
-                b |= bits;
-            }
-        }
-        // Los mandos de Windows: los que faltan se vuelven a buscar cada segundo.
-        let probe = st.frame >= st.gamepad_probe;
-        if probe {
-            st.gamepad_probe = st.frame + 60;
-        }
-        // Puerto 1 y 2: los mandos XInput conectados y, detrás, los de Sony (sony.rs).
-        let mut pads = Vec::new();
-        for i in 0..2 {
-            if st.xinput[i] || probe {
-                let pad = crate::gamepad::read(i as u32);
-                st.xinput[i] = pad.is_some();
-                pads.extend(pad);
-            }
-        }
-        pads.extend(crate::sony::read());
-        for (i, pad) in pads.iter().take(2).enumerate() {
-            b |= (*pad as u32) << (16 * i);
-        }
-        st.gamepads = [!pads.is_empty(), pads.len() > 1];
-        if b >> 16 != 0 && !st.pad2 && !crate::net::active() {
-            crate::log!("mando 2 conectado");
-            st.pad2 = true;
-        }
-        b
-    };
+    let b = local_buttons(st, mouse_buttons);
     // En red, lo de este PC (sus teclas y su mando, los del puerto 1) va a su jugador, y lo del otro llega por la red.
     let (b, pad2, mice) = if crate::net::active() {
         let w = &mut st.window;
@@ -358,4 +321,87 @@ fn input(st: &mut State) {
     let (b, pad2, mice) = crate::replay::input(b, pad2, mice);
     crate::mouse::apply(mice);
     crate::psx::pad::update(b as u16, pad2.then_some((b >> 16) as u16));
+}
+
+/// Los botones de este PC: el teclado (las teclas del jugador 2 en los 16 bits altos), los mandos, MOH_INPUT y los del
+/// ratón (`mouse_buttons`, del puerto 1).
+fn local_buttons(st: &mut State, mouse_buttons: u16) -> u32 {
+    let w = &st.window;
+    // Con el modo ratón en una misión, A, S, Q, W, 1 y 2 son suyas (WASD y lo demás, mouse.rs).
+    let modern = crate::mouse::active();
+    let keys = [
+        (Key::Up, btn::UP),
+        (Key::Down, btn::DOWN),
+        (Key::Left, btn::LEFT),
+        (Key::Right, btn::RIGHT),
+        (Key::Enter, btn::START),
+        (Key::Backspace, btn::SELECT),
+        (Key::Z, btn::CROSS),
+        (Key::X, btn::CIRCLE),
+        (Key::A, btn::SQUARE),
+        (Key::S, btn::TRIANGLE),
+        (Key::Q, btn::L1),
+        (Key::W, btn::R1),
+        (Key::Key1, btn::L2),
+        (Key::Key2, btn::R2),
+    ];
+    let keys2 = [
+        (Key::I, btn::UP),
+        (Key::K, btn::DOWN),
+        (Key::J, btn::LEFT),
+        (Key::L, btn::RIGHT),
+        (Key::Y, btn::START),
+        (Key::T, btn::SELECT),
+        (Key::N, btn::CROSS),
+        (Key::M, btn::CIRCLE),
+        (Key::H, btn::SQUARE),
+        (Key::U, btn::TRIANGLE),
+        (Key::Key7, btn::L1),
+        (Key::Key8, btn::R1),
+        (Key::Key9, btn::L2),
+        (Key::Key0, btn::R2),
+    ];
+    let mut b: u32 = mouse_buttons as u32;
+    for (k, bit) in keys {
+        if modern && matches!(k, Key::A | Key::S | Key::Q | Key::W | Key::Key1 | Key::Key2) {
+            continue;
+        }
+        if w.is_key_down(k) {
+            b |= bit as u32;
+        }
+    }
+    for (k, bit) in keys2 {
+        if w.is_key_down(k) {
+            b |= (bit as u32) << 16;
+        }
+    }
+    for &(f, d, bits) in &st.script {
+        if st.frame >= f && st.frame < f + d {
+            b |= bits;
+        }
+    }
+    // Los mandos de Windows: los que faltan se vuelven a buscar cada segundo.
+    let probe = st.frame >= st.gamepad_probe;
+    if probe {
+        st.gamepad_probe = st.frame + 60;
+    }
+    // Puerto 1 y 2: los mandos XInput conectados y, detrás, los de Sony (sony.rs).
+    let mut pads = Vec::new();
+    for i in 0..2 {
+        if st.xinput[i] || probe {
+            let pad = crate::gamepad::read(i as u32);
+            st.xinput[i] = pad.is_some();
+            pads.extend(pad);
+        }
+    }
+    pads.extend(crate::sony::read());
+    for (i, pad) in pads.iter().take(2).enumerate() {
+        b |= (*pad as u32) << (16 * i);
+    }
+    st.gamepads = [!pads.is_empty(), pads.len() > 1];
+    if b >> 16 != 0 && !st.pad2 && !crate::net::active() {
+        crate::log!("mando 2 conectado");
+        st.pad2 = true;
+    }
+    b
 }

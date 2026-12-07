@@ -27,6 +27,10 @@ typedef struct {
     u32 *paddr;
 } TimImage;
 
+#if defined(PORT) && defined(LEVEL2P)
+#include "port_wset.h"
+#endif
+
 /* Sube a VRAM una serie de imágenes TIM seguidas y devuelve cuántas eran. */
 s32 Tim_UploadCount(s32 *p) {
     TimImage t;
@@ -145,9 +149,15 @@ s32 * Tim_UploadList(s32 *p) {
         OpenTIM(p);
         ReadTIM(&t);
         LoadImage(t.prect, t.paddr);
+#if defined(PORT) && defined(LEVEL2P)
+        PortWset_Note(t.prect);
+#endif
         p += 2;
         if ((t.mode >> 3) & 1) { /* trae CLUT */
             LoadImage(t.crect, t.caddr);
+#if defined(PORT) && defined(LEVEL2P)
+            PortWset_Note(t.crect);
+#endif
             p = OFF_PTR(p, *p);
         }
         p = OFF_PTR(p, *p);
@@ -489,6 +499,11 @@ void LoadExtraObjDefs(char *path) {
     RELOC(base->skinVertSets, base)
     RELOC(base->skinVertGroups, base)
     RELOC(base->skinVerts, base)
+#if defined(PORT) && defined(LEVEL2P)
+    if (s_PortPatchPolys) {
+        PortWset_PatchPolys(base);
+    }
+#endif
     SceneDef_RelocAnims(base);
     SceneDef_RelocAnimKeys(base);
     SceneDef_RelocBones(base);
@@ -584,6 +599,9 @@ s32 LoadScene(s32 msn, s32 lvl) {
     g_MatchChar1 = g_MultChar1;
     g_MatchChar2 = g_MultChar2;
     g_MatchWeaponSet = g_MultWeapons;
+#ifdef PORT
+    PortWset_Begin();
+#endif
 #endif
     /* Fuera el nivel anterior; texturas y bancos de sonido del nivel (.TAF) y, en LEVEL2P, los de los dos personajes
        y los del juego de armas elegido. */
@@ -610,7 +628,11 @@ s32 LoadScene(s32 msn, s32 lvl) {
     free(buf);
     sprintf(path, s_WeaponsTafPath, s_WeaponsDir, g_WeaponSetFiles[g_MatchWeaponSet]);
     buf = CdLoadFile(path, 0, 0);
+#ifdef PORT
+    PortWset_LoadTaf((s32 *) buf, path);
+#else
     SceneDef_LoadSoundBanks(Tim_UploadList((s32 *) buf), 1);
+#endif
     free(buf);
 #endif
     /* El .BSD: SceneDef seguido de las ObjDef; en LEVEL2P se añaden las de los personajes y las armas. */
@@ -649,6 +671,16 @@ s32 LoadScene(s32 msn, s32 lvl) {
     LoadExtraObjDefs(path);
     sprintf(path, s_WeaponsBsdPath, s_WeaponsDir, g_WeaponSetFiles[g_MatchWeaponSet]);
     LoadExtraObjDefs(path);
+#ifdef PORT
+    s_PortDefs2 = 0x7FFFFFFF;
+    if (g_PortTwoSets) {
+        s_PortDefs2 = g_ObjDefCount + g_NumExtraObjDefs;
+        sprintf(path, s_WeaponsBsdPath, s_WeaponsDir, g_WeaponSetFiles[s_PortSet2]);
+        s_PortPatchPolys = 1;
+        LoadExtraObjDefs(path);
+        s_PortPatchPolys = 0;
+    }
+#endif
     g_pObjDefs = (ObjDef *) base;
     base = p;
 #endif
@@ -788,6 +820,20 @@ s32 LoadScene(s32 msn, s32 lvl) {
 
             for (w = 0; w < 13; w++) {
                 if (g_Weapons[w].defId == def->id) {
+#if defined(PORT) && defined(LEVEL2P)
+                    /* Las del segundo juego, a las ranuras del jugador 2; su modelo, si el primero no la tiene. */
+                    if ((s32) i >= s_PortDefs2) {
+                        s32 c;
+
+                        g_PortSlotWeapons2[g_PortSlotCount2++] = w;
+                        for (c = 0; c < cnt && g_SlotWeapons[c] != w; c++) {
+                        }
+                        if (c == cnt) {
+                            g_Weapons[w].def = def;
+                        }
+                        break;
+                    }
+#endif
                     g_SlotWeapons[cnt++] = w;
                     g_Weapons[w].def = def;
                     break;

@@ -2,9 +2,19 @@
 //!
 //! Por la red solo van los mandos. Con el reloj del juego (clock.rs) y la misma entrada, el juego hace siempre lo mismo
 //! (replay.rs lo comprueba), así que los dos PCs ejecutan la misma partida entera, desde el arranque, si en cada
-//! retrazado los dos tienen los mismos mandos: es el *lockstep*. Lo que se pulsa en un retrazado se aplica
-//! `MOH_NET_DELAY` retrazados después (4 por defecto, unos 67 ms), para que le dé tiempo a llegar al otro PC; si en un
-//! retrazado aún no ha llegado lo del otro, el juego espera.
+//! retrazado los dos tienen los mismos mandos: es el *lockstep*. Lo que se pulsa en un retrazado se aplica unos
+//! retrazados después (el retardo), para que le dé tiempo a llegar al otro PC; si en un retrazado aún no ha llegado lo
+//! del otro, el juego espera.
+//!
+//! Para que esas esperas sean raras:
+//! - El retardo se elige solo: al arrancar, el anfitrión mide la ida y vuelta con unos pings y pone el que hace falta
+//!   (4 retrazados como poco). `MOH_NET_DELAY=n` lo fija.
+//! - Los mandos solo cambian en los retrazados pares, que es lo que lee el juego (va a 30 fotogramas por segundo): en
+//!   los impares se repiten los del anterior y lo pulsado o movido en ellos pasa al siguiente. Así, solo se espera en
+//!   los pares.
+//! - Sincronía del ritmo: cada paquete lleva el retrazado y la hora de quien lo manda, con lo que cada PC sabe cuánto
+//!   va por delante del otro. El que va por delante se frena un poco en cada retrazado (1-2 ms) hasta igualarse, en vez
+//!   de toparse con una espera entera.
 //!
 //! - `MOH_HOST=7777` espera a que alguien se una en ese puerto (TCP y UDP; `MOH_HOST=127.0.0.1:7777`, solo en esa
 //!   dirección): este PC es el jugador 1 y lleva los menús.
@@ -35,7 +45,7 @@ use crate::mouse::Mouse;
 
 const MAGIC: &[u8; 8] = b"MOHNET\0\0";
 /// Versión del protocolo: los dos tienen que hablar la misma.
-const PROTO: u32 = 1;
+const PROTO: u32 = 2;
 /// Cada cuántos retrazados se compara la huella de la memoria (calcularla cuesta 1-2 ms).
 const HASH_EVERY: u32 = 8;
 /// Mandos como mucho en un paquete.
@@ -50,6 +60,16 @@ const HI_ACK: u8 = 2;
 const INPUT: u8 = 3;
 const READY: u8 = 4;
 const BYE: u8 = 5;
+/// Al arrancar, para medir la ida y vuelta: la hora de quien lo manda (ms), que vuelve tal cual en el PONG.
+const PING: u8 = 6;
+const PONG: u8 = 7;
+/// Del anfitrión al arrancar: el retardo de la partida; el otro contesta DELAY_ACK.
+const DELAY: u8 = 8;
+const DELAY_ACK: u8 = 9;
+/// Retardo mínimo, y por defecto si no se puede medir.
+const MIN_DELAY: u32 = 4;
+/// Un retrazado, en ms.
+const VSYNC_MS: f32 = 1000.0 / 60.0;
 /// Bytes de un mando en el paquete: botones u16, banderas u8 (bit 0: modo ratón), ratón i32 x, i32 y.
 const INPUT_SIZE: usize = 11;
 
@@ -93,7 +113,37 @@ struct Net {
     test_desync: Option<u32>,
     /// El otro ya ha arrancado el juego (ha dicho que está listo o ya manda mandos).
     peer_ready: bool,
+    /// El retardo; en el anfitrión, el fijado con MOH_NET_DELAY (si no, se mide al arrancar).
+    delay: u32,
+    fixed_delay: Option<u32>,
+    /// El retardo ya está acordado (el que se une lo ha recibido; el anfitrión, la confirmación).
+    delay_set: bool,
+    delay_acked: bool,
+    /// Idas y vueltas medidas con PING al arrancar (ms).
+    pings: Vec<f32>,
+    /// Para la hora de los paquetes (ms desde aquí).
+    t0: Instant,
+    /// La última hora del otro que ha llegado y cuándo, para devolvérsela (descontando lo que se tarda aquí).
+    peer_ts: Option<(u32, Instant)>,
+    /// Ida y vuelta (ms, media móvil) y cuántos retrazados va este PC por delante del otro (media móvil).
+    rtt: Option<f32>,
+    adv: f32,
+    /// Lo pulsado y movido en un retrazado impar, que pasa al siguiente par.
+    pend_buttons: u16,
+    pend_mouse: (i32, i32),
+    /// Lo que este PC se ha frenado para no ir por delante.
+    slowed: Duration,
+    /// La conexión del saludo, que se queda abierta para la sala de espera (lobby.rs), y lo que ha llegado por ella sin
+    /// leer.
+    tcp: TcpStream,
+    tcp_buf: Vec<u8>,
+    /// Las IPs de este PC y del otro, para enseñarlas.
+    ips: [String; 2],
 }
+
+/// El saludo del anfitrión, que se hace en otro hilo mientras la ventana enseña la sala de espera (`wait_peer`).
+type Handshake = (UdpSocket, u32, u64, TcpStream);
+static mut PENDING: Option<(std::sync::mpsc::Receiver<Handshake>, String)> = None;
 
 static mut NET: Option<Net> = None;
 static CARD: OnceLock<Vec<u8>> = OnceLock::new();
@@ -205,27 +255,90 @@ pub fn init() {
     if std::env::var_os("MOH_REPLAY").is_some() {
         fail("MOH_REPLAY no se puede usar en red");
     }
-    let (sock, player, delay, token) = match (host, join) {
+    match (host, join) {
         (Some(v), None) => {
+            // En red, cada uno ve su vista a pantalla completa (gfx.rs, `port_fullview`), salvo MOH_FULLVIEW=0; va
+            // en el entorno que se manda al otro.
+            if std::env::var_os("MOH_FULLVIEW").is_none() {
+                std::env::set_var("MOH_FULLVIEW", "1");
+            }
             // «7777» escucha en todas las direcciones; «127.0.0.1:7777», solo en esa.
             let bind: SocketAddr = match v.trim().parse::<u16>() {
                 Ok(port) => SocketAddr::from(([0, 0, 0, 0], port)),
-                Err(_) => v.trim().parse().unwrap_or_else(|_| fail(&format!("MOH_HOST: «{v}» no es un puerto ni ip:puerto"))),
+                Err(_) => {
+                    v.trim().parse().unwrap_or_else(|_| fail(&format!("MOH_HOST: «{v}» no es un puerto ni ip:puerto")))
+                }
             };
-            let (s, d, t) = host_handshake(bind);
-            (s, 0, d, t)
+            let (tx, rx) = std::sync::mpsc::channel();
+            let me = local_ip();
+            std::thread::spawn(move || {
+                let _ = tx.send(host_handshake(bind));
+            });
+            unsafe { PENDING = Some((rx, me)) };
         }
         (None, Some(addr)) => {
-            let (s, d, t) = join_handshake(&addr);
-            (s, 1, d, t)
+            let (s, d, t, tcp) = join_handshake(&addr);
+            connect(s, 1, d, t, tcp);
         }
         _ => fail("MOH_HOST y MOH_JOIN a la vez"),
+    }
+}
+
+/// La IP de este PC en la red local (la de la interfaz que sale hacia fuera; no manda nada).
+fn local_ip() -> String {
+    (|| {
+        let s = UdpSocket::bind("0.0.0.0:0").ok()?;
+        s.connect("192.0.2.1:9").ok()?;
+        let ip = s.local_addr().ok()?.ip();
+        (!ip.is_unspecified()).then(|| ip.to_string())
+    })()
+    .unwrap_or_else(|| "127.0.0.1".to_string())
+}
+
+/// En el anfitrión, con la ventana ya abierta y antes de arrancar el juego: enseña la sala de espera hasta que alguien
+/// se une (el saludo va en otro hilo).
+pub fn wait_peer() {
+    let Some((rx, me)) = (unsafe { (*std::ptr::addr_of_mut!(PENDING)).take() }) else {
+        return;
     };
+    let t0 = Instant::now();
+    WAITING.store(true, Ordering::Relaxed);
+    let hs = loop {
+        match rx.try_recv() {
+            Ok(h) => break h,
+            Err(std::sync::mpsc::TryRecvError::Empty) => crate::lobby::waiting_frame(&me),
+            Err(_) => fail("el saludo se ha cortado"),
+        }
+    };
+    crate::lobby::waiting_end();
+    WAITING.store(false, Ordering::Relaxed);
+    crate::clock::forgive(t0.elapsed());
+    let (s, d, t, tcp) = hs;
+    connect(s, 0, d, t, tcp);
+}
+
+/// Ya hay alguien al otro lado.
+fn connect(sock: UdpSocket, player: usize, delay: u32, token: u64, tcp: TcpStream) {
+    // 0: el anfitrión lo mide al arrancar (`start`); hasta entonces, el mínimo.
+    let fixed_delay = (player == 0 && delay > 0).then_some(delay);
+    let delay = if delay == 0 { MIN_DELAY } else { delay };
+    let ip = |a: std::io::Result<SocketAddr>| a.map(|a| a.ip().to_string()).unwrap_or_default();
+    let (me, peer) = (ip(tcp.local_addr()), ip(tcp.peer_addr()));
+    let ips = if player == 0 { [me, peer] } else { [peer, me] };
+    let _ = tcp.set_nonblocking(true);
     sock.set_nonblocking(true).unwrap_or_else(|e| fail(&format!("UDP: {e}")));
     let now = Instant::now();
     let lag = Duration::from_millis(env_num("MOH_NET_LAG", 0));
     let loss = env_num("MOH_NET_LOSS", 0u32).min(100);
-    crate::log!("red: conectados; jugador {}, retardo {delay} retrazados", player + 1);
+    crate::log!(
+        "red: conectados; jugador {}, retardo {}",
+        player + 1,
+        match (player, fixed_delay) {
+            (0, Some(d)) => format!("{d} retrazados (MOH_NET_DELAY)"),
+            (0, None) => "automático".to_string(),
+            _ => "el que diga el anfitrión".to_string(),
+        }
+    );
     if !lag.is_zero() || loss > 0 {
         crate::log!("red: simulando {} ms de retardo y {loss} % de paquetes perdidos al mandar", lag.as_millis());
     }
@@ -255,19 +368,37 @@ pub fn init() {
             outq: VecDeque::new(),
             test_desync: std::env::var("MOH_NET_TEST_DESYNC").ok().and_then(|v| v.parse().ok()),
             peer_ready: false,
+            delay,
+            fixed_delay,
+            delay_set: false,
+            delay_acked: false,
+            pings: Vec::new(),
+            t0: now,
+            peer_ts: None,
+            rtt: None,
+            adv: 0.0,
+            pend_buttons: 0,
+            pend_mouse: (0, 0),
+            slowed: Duration::ZERO,
+            tcp,
+            tcp_buf: Vec::new(),
+            ips,
         });
     }
 }
 
-fn host_handshake(bind: SocketAddr) -> (UdpSocket, u32, u64) {
+fn host_handshake(bind: SocketAddr) -> Handshake {
     let port = bind.port();
     let listener = TcpListener::bind(bind).unwrap_or_else(|e| fail(&format!("no puedo escuchar en {bind} (TCP): {e}")));
     let udp = UdpSocket::bind(bind).unwrap_or_else(|e| fail(&format!("no puedo escuchar en {bind} (UDP): {e}")));
-    let delay: u32 = env_num("MOH_NET_DELAY", 4u32).clamp(1, 30);
+    // 0 (o sin poner): automático.
+    let delay: u32 = env_num("MOH_NET_DELAY", 0u32).min(30);
     let (exe, disc) = fingerprints();
     crate::log!("red: esperando al otro jugador en el puerto {port}");
     loop {
-        let Ok((mut tcp, from)) = listener.accept() else { continue };
+        let Ok((mut tcp, from)) = listener.accept() else {
+            continue;
+        };
         let _ = tcp.set_read_timeout(Some(Duration::from_secs(10)));
         let _ = tcp.set_nodelay(true);
         crate::log!("red: se conecta {from}");
@@ -336,7 +467,8 @@ fn host_handshake(bind: SocketAddr) -> (UdpSocket, u32, u64) {
                     ack.extend_from_slice(&token.to_le_bytes());
                     let _ = udp.send(&ack);
                     crate::log!("red: {src} (UDP) es el jugador 2");
-                    return (udp, delay, token);
+                    let _ = udp.set_read_timeout(None);
+                    return (udp, delay, token, tcp);
                 }
                 _ => {}
             }
@@ -345,7 +477,7 @@ fn host_handshake(bind: SocketAddr) -> (UdpSocket, u32, u64) {
     }
 }
 
-fn join_handshake(addr: &str) -> (UdpSocket, u32, u64) {
+fn join_handshake(addr: &str) -> Handshake {
     let Some(sa): Option<SocketAddr> = addr.to_socket_addrs().ok().and_then(|mut a| a.next()) else {
         fail(&format!("MOH_JOIN: no entiendo «{addr}» (ip:puerto)"))
     };
@@ -408,7 +540,8 @@ fn join_handshake(addr: &str) -> (UdpSocket, u32, u64) {
         let _ = udp.send(&hi);
         if let Ok(9) = udp.recv(&mut buf) {
             if buf[0] == HI_ACK && buf[1..9] == token.to_le_bytes() {
-                return (udp, delay, token);
+                let _ = udp.set_read_timeout(None);
+                return (udp, delay, token, tcp);
             }
         }
     }
@@ -416,6 +549,20 @@ fn join_handshake(addr: &str) -> (UdpSocket, u32, u64) {
 }
 
 impl Net {
+    /// La hora de los paquetes: ms desde la conexión.
+    fn ms(&self) -> u32 {
+        self.t0.elapsed().as_millis() as u32
+    }
+
+    /// Pone el retardo antes de que el juego pida ningún mando.
+    fn set_delay(&mut self, d: u32) {
+        debug_assert_eq!(self.frame, 0);
+        self.delay = d;
+        self.local = vec![Input::default(); d as usize];
+        self.remote = vec![Input::default(); d as usize];
+        self.peer_ack = d;
+    }
+
     fn rand(&mut self) -> u32 {
         self.rng ^= self.rng << 13;
         self.rng ^= self.rng >> 7;
@@ -441,6 +588,11 @@ impl Net {
         let mut p = Vec::with_capacity(16 + count * INPUT_SIZE + SEND_HASHES * 12);
         p.push(INPUT);
         p.extend_from_slice(&(self.remote.len() as u32).to_le_bytes());
+        // Para la sincronía: el retrazado de aquí, la hora de aquí y la del otro de vuelta.
+        p.extend_from_slice(&self.frame.to_le_bytes());
+        p.extend_from_slice(&self.ms().to_le_bytes());
+        let echo = self.peer_ts.map_or(u32::MAX, |(ts, got)| ts.wrapping_add(got.elapsed().as_millis() as u32));
+        p.extend_from_slice(&echo.to_le_bytes());
         p.extend_from_slice(&first.to_le_bytes());
         p.push(count as u8);
         for i in &self.local[first as usize..first as usize + count] {
@@ -497,10 +649,61 @@ impl Net {
                 self.peer_ready = true;
                 self.last_recv = Instant::now();
             }
+            Some(PING) => {
+                if let Some(ts) = c.u32() {
+                    let mut r = vec![PONG];
+                    r.extend_from_slice(&ts.to_le_bytes());
+                    self.send_raw(r);
+                }
+                self.last_recv = Instant::now();
+            }
+            Some(PONG) => {
+                if let Some(ts) = c.u32() {
+                    self.pings.push(self.ms().wrapping_sub(ts) as f32);
+                }
+                self.last_recv = Instant::now();
+            }
+            Some(DELAY) => {
+                if let Some(d) = c.u32() {
+                    if !self.delay_set && self.frame == 0 && self.player == 1 {
+                        self.set_delay(d.clamp(1, 30));
+                        self.delay_set = true;
+                        crate::log!(
+                            "red: retardo {d} retrazados (≈ {:.0} ms), elegido por el anfitrión",
+                            d as f32 * VSYNC_MS
+                        );
+                    }
+                    self.send_raw(vec![DELAY_ACK]);
+                }
+                self.last_recv = Instant::now();
+            }
+            Some(DELAY_ACK) => {
+                self.delay_acked = true;
+                self.last_recv = Instant::now();
+            }
             Some(INPUT) => {
                 self.peer_ready = true;
+                // Si llegan mandos, el otro ya tiene el retardo (la confirmación se ha podido perder).
+                self.delay_acked = true;
                 let ok = (|| {
                     let ack = c.u32()?;
+                    let (peer_frame, ts, echo) = (c.u32()?, c.u32()?, c.u32()?);
+                    let now = Instant::now();
+                    if self.peer_ts.is_none_or(|(old, _)| ts.wrapping_sub(old) < u32::MAX / 2) {
+                        self.peer_ts = Some((ts, now));
+                    }
+                    if echo != u32::MAX {
+                        let r = self.ms().wrapping_sub(echo) as f32;
+                        if r < 5000.0 {
+                            self.rtt = Some(self.rtt.map_or(r, |old| old * 0.9 + r * 0.1));
+                        }
+                    }
+                    // Cuánto va este PC por delante: su retrazado menos el del otro ahora (el del paquete más lo que
+                    // ha tardado en llegar, media ida y vuelta).
+                    if let Some(rtt) = self.rtt {
+                        let peer_now = peer_frame as f32 + rtt / 2.0 / VSYNC_MS;
+                        self.adv = self.adv * 0.95 + (self.frame as f32 - peer_now) * 0.05;
+                    }
                     let first = c.u32()?;
                     let count = c.u8()? as u32;
                     let mut inputs = Vec::with_capacity(count as usize);
@@ -537,7 +740,9 @@ impl Net {
 
     /// Compara la huella del retrazado `f` si ya están las dos.
     fn compare(&mut self, f: u32) {
-        let (Some(&a), Some(&b)) = (self.local_hash.get(&f), self.remote_hash.get(&f)) else { return };
+        let (Some(&a), Some(&b)) = (self.local_hash.get(&f), self.remote_hash.get(&f)) else {
+            return;
+        };
         self.local_hash.remove(&f);
         self.remote_hash.remove(&f);
         self.done.insert(f);
@@ -554,6 +759,72 @@ impl Net {
 }
 
 /// Al salir: avisa al otro (varias veces, por si se pierde alguno).
+// --- La sala de espera (lobby.rs): mensajes por la conexión del saludo, sin esperar.
+
+/// Las IPs del jugador 1 y del 2.
+pub fn ips() -> Option<[String; 2]> {
+    net().map(|n| n.ips.clone())
+}
+
+/// Manda un mensaje de la sala al otro.
+pub fn lobby_send(body: &[u8]) {
+    let Some(n) = net() else { return };
+    let mut m = (body.len() as u32).to_le_bytes().to_vec();
+    m.extend_from_slice(body);
+    // La conexión no espera: lo que no quepa ahora se reintenta (son pocos bytes).
+    let mut rest = &m[..];
+    let t0 = Instant::now();
+    while !rest.is_empty() {
+        match n.tcp.write(rest) {
+            Ok(0) => break,
+            Ok(k) => rest = &rest[k..],
+            Err(e) if e.kind() == ErrorKind::WouldBlock && t0.elapsed() < Duration::from_secs(5) => {
+                std::thread::sleep(Duration::from_millis(1))
+            }
+            Err(_) => peer_gone(),
+        }
+    }
+}
+
+fn peer_gone() -> ! {
+    crate::log!("red: el otro jugador ha salido");
+    std::process::exit(0);
+}
+
+/// Los mensajes de la sala que han llegado del otro. Si se ha ido, se acaba.
+pub fn lobby_recv() -> Vec<Vec<u8>> {
+    let Some(n) = net() else { return Vec::new() };
+    let mut buf = [0u8; 4096];
+    loop {
+        match n.tcp.read(&mut buf) {
+            Ok(0) => peer_gone(),
+            Ok(k) => n.tcp_buf.extend_from_slice(&buf[..k]),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(_) => peer_gone(),
+        }
+    }
+    let mut out = Vec::new();
+    while n.tcp_buf.len() >= 4 {
+        let len = u32::from_le_bytes(n.tcp_buf[..4].try_into().unwrap()) as usize;
+        if n.tcp_buf.len() < 4 + len {
+            break;
+        }
+        out.push(n.tcp_buf[4..4 + len].to_vec());
+        n.tcp_buf.drain(..4 + len);
+    }
+    out
+}
+
+/// Al salir de la sala, hacia la partida: el rato en la sala no cuenta para el reloj ni para dar al otro por perdido.
+pub fn lobby_done(spent: Duration) {
+    crate::clock::forgive(spent);
+    if let Some(n) = net() {
+        n.last_recv = Instant::now();
+        n.last_send = Instant::now();
+    }
+}
+
 pub fn bye() {
     let Some(s) = net() else { return };
     for _ in 0..3 {
@@ -581,8 +852,86 @@ pub fn start() {
     }
     // Por si el otro aún no ha oído el nuestro: lo oirá o verá llegar los mandos.
     s.send_raw(vec![READY]);
+    agree_delay(s);
     WAITING.store(false, Ordering::Relaxed);
     crate::log!("red: los dos listos ({} ms esperando al otro)", t0.elapsed().as_millis());
+}
+
+/// El retardo de la partida, antes del primer mando. El anfitrión, si no está fijado, mide la ida y vuelta con unos
+/// pings y pone el que cubre lo que tarda un mando en llegar y en leerse (nunca menos de `MIN_DELAY`, y par: los mandos
+/// cambian en los retrazados pares), y se lo manda al otro hasta que lo confirma.
+fn agree_delay(s: &mut Net) {
+    let deadline = Instant::now() + s.timeout;
+    let check = || {
+        if Instant::now() >= deadline {
+            crate::log!("red: el otro jugador no contesta al arrancar; se acaba");
+            std::process::exit(4);
+        }
+    };
+    if s.player == 1 {
+        while !s.delay_set {
+            if s.last_send.elapsed() >= RESEND {
+                s.send_raw(vec![READY]);
+                s.last_send = Instant::now();
+            }
+            std::thread::sleep(Duration::from_millis(1));
+            s.poll();
+            check();
+        }
+        return;
+    }
+    let d = match s.fixed_delay {
+        Some(d) => d,
+        None => {
+            // 16 pings, uno cada 10 ms, y hasta medio segundo para las respuestas.
+            let t0 = Instant::now();
+            let mut sent = 0;
+            while t0.elapsed() < Duration::from_millis(500) && s.pings.len() < 16 {
+                if sent < 16 && t0.elapsed() >= Duration::from_millis(10 * sent) {
+                    let mut p = vec![PING];
+                    p.extend_from_slice(&s.ms().to_le_bytes());
+                    s.send_raw(p);
+                    sent += 1;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+                s.poll();
+            }
+            let mut v = s.pings.clone();
+            v.sort_by(|a, b| a.total_cmp(b));
+            if v.is_empty() {
+                crate::log!("red: no he podido medir la ida y vuelta; retardo {MIN_DELAY}");
+                MIN_DELAY
+            } else {
+                let med = v[v.len() / 2];
+                let p90 = v[(v.len() * 9 / 10).min(v.len() - 1)];
+                // Lo que tarda en llegar un mando: media ida y vuelta, más lo que varía, más hasta un retrazado hasta
+                // que el otro lo lee, más un margen; y un retrazado más porque los mandos cambian de dos en dos.
+                let need = med / 2.0 + 2.0 * (p90 - med) + VSYNC_MS + 8.0;
+                let d = ((need / VSYNC_MS).ceil() as u32 + 1).max(MIN_DELAY).min(30);
+                let d = d + d % 2;
+                s.rtt = Some(med);
+                crate::log!(
+                    "red: ida y vuelta {med:.1} ms (varía hasta {p90:.1}, {} pings): retardo {d} retrazados (≈ {:.0} ms)",
+                    v.len(),
+                    d as f32 * VSYNC_MS
+                );
+                d
+            }
+        }
+    };
+    s.set_delay(d);
+    s.delay_set = true;
+    while !s.delay_acked {
+        if s.last_send.elapsed() >= RESEND {
+            let mut p = vec![DELAY];
+            p.extend_from_slice(&d.to_le_bytes());
+            s.send_raw(p);
+            s.last_send = Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(1));
+        s.poll();
+        check();
+    }
 }
 
 /// Al principio de cada retrazado (`n`: los que ya han pasado), después de replay::on_vsync.
@@ -611,10 +960,15 @@ pub fn on_vsync(n: u32) {
     s.done.retain(|&f| f >= old);
     if n > 0 && n % 1200 == 0 {
         crate::log!(
-            "red: retrazado {n}: {} esperas al otro ({} ms en total), {} huellas iguales{}",
+            "red: retrazado {n}: {} esperas al otro ({} ms en total), {} huellas iguales, ida y vuelta {:.1} ms, \
+             retardo {}, {:+.2} retrazados por delante, {} ms frenado{}",
             s.stalls,
             s.stall_time.as_millis(),
             s.compared,
+            s.rtt.unwrap_or(-1.0),
+            s.delay,
+            s.adv,
+            s.slowed.as_millis(),
             if s.desync.is_some() { ", DESINCRONIZADA" } else { "" }
         );
     }
@@ -627,16 +981,41 @@ pub fn input(buttons: u16, mouse: Mouse, pump: &mut dyn FnMut() -> bool) -> (u32
     let s = net().expect("net::input sin red");
     let n = s.frame as usize;
     s.frame += 1;
-    s.local.push(Input { buttons, mouse });
+    // Los mandos solo cambian en los retrazados pares (el juego los lee a 30 por segundo): en los impares se repite el
+    // anterior, sin movimiento del ratón, y lo de este retrazado pasa al siguiente. Lo mismo, con lo del otro.
+    let idx = s.local.len();
+    let input = if idx % 2 == 1 {
+        let prev = s.local[idx - 1];
+        s.pend_buttons |= buttons;
+        s.pend_mouse = (s.pend_mouse.0.saturating_add(mouse.dx), s.pend_mouse.1.saturating_add(mouse.dy));
+        Input { buttons: prev.buttons, mouse: Mouse { on: prev.mouse.on, dx: 0, dy: 0 } }
+    } else {
+        let (px, py) = std::mem::take(&mut s.pend_mouse);
+        Input {
+            buttons: buttons | std::mem::take(&mut s.pend_buttons),
+            mouse: Mouse { on: mouse.on, dx: mouse.dx.saturating_add(px), dy: mouse.dy.saturating_add(py) },
+        }
+    };
+    s.local.push(input);
     s.poll();
     s.send();
+    if n % 2 == 1 && s.remote.len() == n {
+        let prev = s.remote[n - 1];
+        s.remote.push(Input { buttons: prev.buttons, mouse: Mouse { on: prev.mouse.on, dx: 0, dy: 0 } });
+    }
     if s.remote.len() <= n {
         WAITING.store(true, Ordering::Relaxed);
         let t0 = Instant::now();
         let mut last_pump = t0;
         let mut said = Duration::ZERO;
+        let mut faded = false;
         while s.remote.len() <= n {
             std::thread::sleep(Duration::from_millis(1));
+            // La cola de sonido se acaba: que se apague suave en vez de cortarse en seco.
+            if !faded && t0.elapsed() >= Duration::from_millis(100) {
+                crate::audio::fade_out();
+                faded = true;
+            }
             s.poll();
             if s.last_send.elapsed() >= RESEND {
                 s.send();
@@ -667,6 +1046,13 @@ pub fn input(buttons: u16, mouse: Mouse, pump: &mut dyn FnMut() -> bool) -> (u32
         // El que espera iba por delante: se queda al paso del otro.
         crate::clock::forgive(t0.elapsed());
         WAITING.store(false, Ordering::Relaxed);
+    }
+    // El que va por delante se frena un poco, para que el otro le alcance sin que nadie tenga que pararse.
+    if !crate::clock::is_fast() && s.adv > 1.0 {
+        let d = Duration::from_millis(if s.adv > 3.0 { 2 } else { 1 });
+        std::thread::sleep(d);
+        crate::clock::forgive(d);
+        s.slowed += d;
     }
     let (me, other) = (s.local[n], s.remote[n]);
     let (p1, p2) = if s.player == 0 { (me, other) } else { (other, me) };

@@ -1,0 +1,98 @@
+# Fase 7: cimientos para la web y para más jugadores
+
+## Contexto
+
+La fase 6 está cerrada. Incluye:
+- juego en red por lockstep;
+- sala con elección de personaje y votación de mapa;
+- sonidos de los menús en la sala;
+- cada PC oye desde su jugador;
+- fundidos a todo el ancho en panorámico;
+- retraso automático y sincronía de ritmo;
+- medición con MOH_PROFILE.
+
+Objetivo a largo plazo del usuario (memoria `long-term-goal-web-multiplayer`):
+- jugar en el navegador sin instalar nada;
+- partidas de 4 a 8 jugadores;
+- mods y mapas propios;
+- buscar y unirse a partidas desde una web;
+- que siga funcionando en local con la carpeta portátil, con un solo código y dos destinos.
+
+Lo que impide hoy llegar a eso:
+- **Bucle bloqueante.** El juego corre dentro de su propia pila C, con bucles anidados y VSync en medio del fotograma. El navegador exige devolver el control en cada fotograma, y wasm no permite copiar la pila.
+- **Rollback inviable.** Para hacer rollback hay que guardar y restaurar el estado. Repetir fotogramas cuesta unos 25 ms cada uno, de los que unos 23 son el rasterizador por software de DrawOTag; la lógica son unos 1,4 ms. Por eso hay que poder simular sin dibujar.
+- **Solo Windows.** La plataforma depende de Windows: parches `jmp` en tiempo de ejecución (graft.rs), la pila fija en asm, UDP crudo, minifb y user32, y `Instant`.
+
+
+## Hallazgos que sostienen el plan
+
+- **Casi no hay estado en la pila entre fotogramas de LEVEL2P.** Todo está en globales.
+  - `Level_Run` (`src/level2p/main_loop.c:895`) son 4 bucles anidados (nivel, carga, vida, fotograma) que solo miran `g_LevelFlags`. Se pueden reescribir como una máquina de estados con una variable de fase.
+  - En `main` (`src/main/main_text2.c:621`) solo vive `ov` entre fotogramas.
+- **Los 2 ticks de VSync del fotograma están a mitad de fotograma.** Están dentro de `Frame_Sync` (`src/level/idle.c:59`), al que se llega por `DrawFrame` (`src/level2p/display.c:162`) → `Frame_Flush` tras dibujar la vista 1. Entre las consultas de VSync corre trabajo de ocio que es lógica de verdad: mensajes, spawn, borrados y `CompStream_Step`.
+- **Esperas anidadas fuera del bucle del fotograma:**
+  - `Music_Stop`: 2 VSync, en cada vida nueva.
+  - `ShutdownSystem`: 2.
+  - `Screen_ShowImage`, el fundido de salida: un bucle de render propio con locales grandes en la pila.
+  - `main`: 4 + 11 VSync al cambiar de overlay.
+
+  Las lecturas del CD ya son síncronas en el puerto.
+- **Hay un puntero a la pila guardado en un global:** `g_pFloorPos` (`src/level/floor.c:228`). Hay que vigilarlo al hacer savestates.
+- **La sala** (`lobby.rs`) ya es «una llamada, un fotograma» (`waiting_frame` y `show`). Solo su bucle `run` bloquea.
+
+## Pasos de la fase 7 (en este orden)
+
+1. **Un fotograma por llamada en LEVEL2P (C bajo `#ifdef PORT` + Rust).**
+   - El motor tiene el bucle: `port_step()` avanza un fotograma del juego y vuelve.
+   - Bajo PORT, `Level_Run` pasa a ser una máquina de estados con la fase en un global.
+   - `MainLoop`, `DrawFrame` y `Frame_Sync` se parten en la frontera de los ticks: la mitad A llega hasta la vista 1 enviada y vuelve; el motor hace los 2 ticks; la mitad B ejecuta el ocio con un número fijo de pasos y la vista 2.
+   - Las transiciones (cargar, vida nueva, fundido de salida, cambio de overlay) se quedan de momento como llamadas «de transición», que pueden bloquear en nativo.
+   - Primero se ve si se puede mantener el orden exacto de los efectos para que las huellas de las grabaciones no cambien. Si no se puede, se acepta una nueva línea base determinista: se vuelve a grabar y se compara grabar y repetir y la red.
+2. **Simular sin dibujar.**
+   - Hace falta una bandera de «re-simulación» que se salte la construcción de la OT, DrawOTag, la presentación y el sonido.
+   - El dibujo escribe estado que la lógica lee (explorado; nada cambiado aún):
+     - **Pose y articulaciones.** `Obj_UpdatePose` solo se llama al dibujar (`objects.c:157,207`, `camera.c:69`). `jointPos` solo lo escribe el *skinning* del dibujo (`skin.rs`). Lo leen:
+       - los puntos de impacto: `obj_collide.c:1206,1349` (en 2P, el cuerpo del otro solo se calcula si la otra vista lo ve);
+       - el origen del disparo: `projectile.c:826-836` y `level2p/player.c:2864` (las manos solo se calculan en la vista de su jugador);
+       - las cámaras: `camera.c:100-150`.
+     - **`Player_PoseBody`** (`level2p/player.c:3338`) avanza `armFrame` una vez por cada vista que ve al jugador.
+     - **`drawn`, `seen` y `offscreenLeft`** dependen de la cámara (`objects.c:110-133,1863`). `Obj_DrawAll` (`objects.c:1494`) borra objetos y manda `MSG_OFFSCREEN` desde el dibujo. Los scripts los preguntan (`anim_cmd.c:1036,1932`).
+     - **`Player_UpdateAim`** proyecta con la GTE (`gte_rtps`) usando lo que dejó el dibujo: `SetGeomScreen`/`SetGeomOffset` y el estrechado panorámico.
+     - **Contadores que solo usa el dibujo:** destellos `flash->frames`, fotogramas de sprites y humo, y `PROJ_FROM_START`. El quemado de `comp.rs` es permanente y solo en la vista 1.
+     - En LEVEL2P el dibujo no usa `rand()`. En LEVEL sí: las estrellas y el cielo de `sky.c`.
+   - Propuesta, bajo una bandera de PORT para no cambiar un jugador ni las grabaciones:
+     - Un `Sim_EndTick()` al final de cada paso de la lógica que calcula:
+       - la pose y las articulaciones (un *skinning* que solo escriba las articulaciones);
+       - `Player_PoseBody` una vez;
+       - `Attachment_Place`;
+       - la visibilidad contra las cámaras de todos los jugadores, con el borrado por fuera de pantalla.
+     - El dibujo pasa a ser de solo lectura.
+     - `Player_UpdateAim` fija su propia GTE.
+   - Se comprueba que, con y sin dibujo, las huellas de la lógica sean iguales.
+3. **Savestates por memcpy (`savestate.rs`).**
+   - Se guardan:
+     - las regiones de `replay.rs` (RAM, overlay, scratch, VRAM, RAM de la SPU);
+     - el estado del motor: voces e IRQ de la SPU, `clock`, `sys` (TICKS/POLLS), `pad`, el entorno de la GPU, la GTE y CD/stream.
+   - Sin pila C, gracias al paso 1.
+   - Prueba: guardar, seguir M fotogramas, restaurar y repetir con los mismos mandos; las huellas tienen que ser iguales. Se mide el tiempo.
+4. **Rollback con transporte abstracto.**
+   - Predecir que el otro mantiene sus mandos, y re-simular sin dibujar al llegar los reales.
+   - El transporte va detrás de un trait: UDP en nativo y WebSocket/WebRTC más adelante.
+   - Un servidor de relé sin cabeza, para N jugadores y para entrar a mitad de partida.
+5. **Capa de plataforma y build wasm32:**
+   - elegir las funciones al enlazar en vez de los `jmp` de graft.rs;
+   - prefijos en compilación en vez de objcopy;
+   - los datos de splat como C o blobs;
+   - `web-time`, AudioWorklet, WebGPU/WebGL2 vía wgpu, Gamepad API y Pointer Lock;
+   - la imagen del disco la pone el usuario (IndexedDB), sin alojar datos del juego.
+6. **Servicio web de partidas:** una web estática y un servidor de salas y emparejamiento que reutiliza el relé. La carpeta portátil sigue funcionando sin él.
+7. **De 4 a 8 jugadores en LEVEL2P:** primero investigar los arrays de 2 jugadores, las vistas, el marcador y los mapas; luego implementar.
+
+Primera tanda: los pasos 1 a 3, con prueba y commit en cada uno; al terminar el 3 se revisa el plan.
+
+## Verificación (en cada paso)
+
+- grabar y repetir con las huellas iguales;
+- la red entre dos procesos sin «DESINCRONIZADA»;
+- MATCHING OK (`port/tools/verify_matching.sh`);
+- en el paso 3, la prueba de guardar, restaurar y repetir, con los tiempos.

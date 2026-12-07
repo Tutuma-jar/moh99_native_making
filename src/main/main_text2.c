@@ -611,6 +611,12 @@ ASM_PAD(1);
  * ejecuta y, al volver, deja el sistema limpio (GPU, contadores, callbacks e interrupciones). Tras SHELL va LEVEL (misión
  * < 11) o LEVEL2P, con el escenario de g_MultStage traducido a su nivel; tras un nivel, otra vez SHELL. El
  * `do … while (0)` (una macro, seguramente) y el `la` sin partir hacen falta para el original (research AY). La primera llamada, a `__main` (constructores, en el crt0), la pone gcc por llamarse main. */
+#ifdef PORT
+/* Puerto nativo: partidas a dos sin los menús (sala de espera en red, MOH_MATCH, o la de una grabación). 1 si en vez
+   de la shell va LEVEL2P, con la partida ya puesta en la memoria (port/crates/moh/src/lobby.rs). */
+s32 port_match_next(void);
+#endif
+
 void main(void) {
     s32 i;
     s32 ov = 0;
@@ -619,6 +625,11 @@ void main(void) {
     ResetGraph(0);
     SetGraphDebug(0);
     while (1) {
+#ifdef PORT
+        if (ov == 0 && port_match_next()) {
+            ov = 2;
+        }
+#endif
         InitHeap(g_CrtHeapAddr, g_CrtHeapSize);
         PadInitDirect(g_PadBufs, g_PadBufs + 0x24);
         PadStartCom();

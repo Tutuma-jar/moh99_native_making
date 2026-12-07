@@ -747,6 +747,7 @@ pub unsafe extern "C" fn ClearOTagR(ot: *mut u32, n: i32) -> *mut u32 {
 /// Recorre la lista de paquetes desde `ot` y ejecuta cada uno.
 #[no_mangle]
 pub unsafe extern "C" fn DrawOTag(ot: *const u32) {
+    let t0 = std::time::Instant::now();
     let g = gpu();
     crate::gfx::begin_draw();
     let mut p = ot;
@@ -779,6 +780,7 @@ pub unsafe extern "C" fn DrawOTag(ot: *const u32) {
     }
     crate::gfx::end_draw(true);
     after_draw();
+    crate::psx::sys::add_raster(t0.elapsed());
 }
 
 /// Ejecuta un solo paquete.

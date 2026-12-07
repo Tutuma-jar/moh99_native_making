@@ -9,6 +9,13 @@
  * para el mando `pad`; si no, 0. */
 s32 port_mouse_look(s32 pad, s32 *dx, s32 *dy);
 
+/* La mira en reposo: en LEVEL2P, la de su vista (media pantalla, o entera con la pantalla propia). */
+#ifdef LEVEL2P
+#define PORT_CROSS_Y(full, half) VIEW_H2(full, half)
+#else
+#define PORT_CROSS_Y(full, half) (full)
+#endif
+
 static void Player_MouseLook(Obj *obj, PlayerCtl *ctl, CameraCtl *cam, s32 dx, s32 dy) {
     u32 mode = ctl->ctlMode;
     s32 lim = 0x02AA0000;
@@ -25,10 +32,10 @@ static void Player_MouseLook(Obj *obj, PlayerCtl *ctl, CameraCtl *cam, s32 dx, s
     ctl->aimPitch = 0;
     if (mode == CMODE_AIM_ROCKET) {
         ctl->crossX = 0x10E;
-        ctl->crossY = 0x73;
+        ctl->crossY = PORT_CROSS_Y(0x73, 0x37);
     } else {
         ctl->crossX = 0x100;
-        ctl->crossY = 0x83;
+        ctl->crossY = PORT_CROSS_Y(0x83, 0x47);
     }
     if (ctl->flags & PL_SCOPE_MASK) {
         dx /= 6;

@@ -21,6 +21,11 @@ extern POLY_F4 g_SplitLine[];
 void DrawCtx_SetViewSize(DrawCtx *ctx, s32 *pWidth, s32 *pHeight) {
     ctx->viewW = 0x21C;
     ctx->viewH = 0x78;
+#ifdef PORT
+    if (port_fullview()) {
+        ctx->viewH = 0xF0;
+    }
+#endif
     *pHeight *= 2;
 }
 
@@ -49,6 +54,23 @@ void DrawCtx_SetEnvs(DrawCtx *ctx, s32 x, s32 y) {
     }
     SetDefDispEnv(ctx->dispEnv, x, y, ctx->width, ctx->height);
     SetDefDispEnv(&ctx->dispEnv[1], 0, 0, ctx->width, ctx->height);
+#ifdef PORT
+    /* Pantalla propia: sin doble búfer (en el PC la GPU dibuja en el acto y la ventana se pinta en el VSync, con las dos
+       vistas acabadas); cada vista ocupa su pantalla, la del jugador 1 en (0, 0) y la del 2 en (0, 240). La pantalla
+       queda en (0, 0) y el motor enseña la de su jugador (gfx.rs). */
+    if (port_fullview()) {
+        s32 f;
+
+        for (f = 0; f < 2; f++) {
+            SetDefDrawEnv(&ctx->drawEnv[f][0], 0, 0, ctx->width, ctx->height);
+            SetDefDrawEnv(&ctx->drawEnv[f][1], 0, ctx->height, ctx->width, ctx->height);
+            ctx->drawEnv[f][0].dtd = ctx->drawEnv[f][1].dtd = 0;
+            ctx->drawEnv[f][0].dfe = ctx->drawEnv[f][1].dfe = g_ScreenNoDfe == 0;
+            SetDefDispEnv(&ctx->dispEnv[f], 0, 0, ctx->width, ctx->height);
+        }
+        port_fullview_shown();
+    }
+#endif
     DrawSync(0);
     SetDispMask(1);
     EnterCriticalSection();
@@ -110,6 +132,11 @@ void DrawSplitLine(DrawCtx *ctx, s32 view) {
     if (g_Paused != 0) {
         return;
     }
+#ifdef PORT
+    if (port_fullview()) {
+        return;
+    }
+#endif
     prim = &g_SplitLine[ctx->bufIdx];
     setPolyF4(prim);
     setRGB0(prim, 0x1E, 0x1E, 0x22);

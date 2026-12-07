@@ -86,6 +86,12 @@ void Level_ResetGraph(void) {
 /* Pone el alto de pantalla (0x78 por jugador). */
 void Display_SetHeight(void) {
     g_ScreenH = 0x78;
+#ifdef PORT
+    /* Pantalla propia: cada vista, de pantalla completa (display.c). */
+    if (port_fullview()) {
+        g_ScreenH = 0xF0;
+    }
+#endif
 }
 
 /* Arranque del overlay: liberación diferida, mando, altura de pantalla, gráficos, CD, sonido, textos, los dos radares
@@ -293,23 +299,23 @@ void Player_Restart(Obj *obj, PlayerCtl *ctl, s32 unused) {
     Player_Reset(obj, 1);
     /* Munición de cada ranura (llena con el truco); las armas sin cargador empiezan sin nada. Se anotan la primera
        con munición y el arma de último recurso. */
-    for (i = 0; i < g_SlotCount; i++) {
-        if (g_Weapons[g_SlotWeapons[i]].flags & WEAPON_NO_CLIP) {
-            g_Weapons[g_SlotWeapons[i]].ammo = 0;
-            g_Weapons[g_SlotWeapons[i]].ammoMax = 0;
+    for (i = 0; i < NSLOTS(ctl); i++) {
+        if (g_Weapons[SLOTS(ctl)[i]].flags & WEAPON_NO_CLIP) {
+            g_Weapons[SLOTS(ctl)[i]].ammo = 0;
+            g_Weapons[SLOTS(ctl)[i]].ammoMax = 0;
         }
         if (g_GameOpts.cheatsOn & CHEAT_AMMO) {
-            ctl->ammo[i] = ctl->ammoMax[i] = g_Weapons[g_SlotWeapons[i]].ammoMax;
+            ctl->ammo[i] = ctl->ammoMax[i] = g_Weapons[SLOTS(ctl)[i]].ammoMax;
         } else {
-            ctl->ammoMax[i] = g_Weapons[g_SlotWeapons[i]].ammoMax;
-            ctl->ammo[i] = g_Weapons[g_SlotWeapons[i]].ammo;
+            ctl->ammoMax[i] = g_Weapons[SLOTS(ctl)[i]].ammoMax;
+            ctl->ammo[i] = g_Weapons[SLOTS(ctl)[i]].ammo;
         }
         ctl->clip[i] = 0;
         if (ctl->ammo[i] != -1) {
             if (first == -1) {
                 first = i;
             }
-            if (alt == -1 && (g_Weapons[g_SlotWeapons[i]].flags & WEAPON_LAST_RESORT)) {
+            if (alt == -1 && (g_Weapons[SLOTS(ctl)[i]].flags & WEAPON_LAST_RESORT)) {
                 alt = i;
             }
         }
@@ -319,8 +325,8 @@ void Player_Restart(Obj *obj, PlayerCtl *ctl, s32 unused) {
     if (alt == -1) {
         s32 j;
 
-        for (j = 0; j < g_SlotCount; j++) {
-            if (g_Weapons[g_SlotWeapons[j]].flags & WEAPON_LAST_RESORT) {
+        for (j = 0; j < NSLOTS(ctl); j++) {
+            if (g_Weapons[SLOTS(ctl)[j]].flags & WEAPON_LAST_RESORT) {
                 ctl->ammo[j] = 0;
                 break;
             }
@@ -651,44 +657,52 @@ static inline void MuteVoices(void) {
     }
 }
 
+/* Las vistas en las que sale un texto de la pausa. Con la pantalla propia (display.c), cada jugador ve la pausa entera
+   en la suya: lo de la mitad de arriba y lo de la de abajo (0x78 más abajo). */
+#ifdef PORT
+#define PAUSE_VIEWS(m) (port_fullview() ? 3 : (m))
+#else
+#define PAUSE_VIEWS(m) (m)
+#endif
+
 /* Abre los dos paneles de la pausa. */
 static inline void OpenWindows(void) {
-    g_pPausePanel = Panel_Create(0, 0, 0x200, 0x78, 1, 0x6D, 0x77, 0x52, 2, 0, 1);
-    g_pPausePanel2 = Panel_Create(0, 0, 0x200, 0x78, 1, 0x6D, 0x77, 0x52, 2, 0, 2);
+    g_pPausePanel = Panel_Create(0, 0, 0x200, VIEW_H2(0xF0, 0x78), 1, 0x6D, 0x77, 0x52, 2, 0, 1);
+    g_pPausePanel2 = Panel_Create(0, 0, 0x200, VIEW_H2(0xF0, 0x78), 1, 0x6D, 0x77, 0x52, 2, 0, 2);
 }
 
 /* Menú de pausa: título, avisos de mando desconectado y opciones (continuar / salir). */
 static inline void DrawMain(void) {
-    Text_Add(s_Paused, 0xDC, 0x1C, 0x80, 0x80, 0, 0, -1, TEXT_ID_PAUSE, 1, 0);
-    Text_Add(s_XToAcceptStartToContinue, 0x30, 0x44, 0x5E, 0x5E, 0x5E, 0, -1, TEXT_ID_PAUSE, 2, 0);
+    Text_Add(s_Paused, 0xDC, 0x1C, 0x80, 0x80, 0, 0, -1, TEXT_ID_PAUSE, PAUSE_VIEWS(1), 0);
+    Text_Add(s_XToAcceptStartToContinue, 0x30, VIEW_H2(0x44 + 0x78, 0x44), 0x5E, 0x5E, 0x5E, 0, -1, TEXT_ID_PAUSE, PAUSE_VIEWS(2), 0);
     if (g_PadModeReset[0] != 0) {
-        Text_Add(s_InsertController1, 0x1C, 0x3A, 0x64, 0x64, 0x64, 0, -1, TEXT_ID_PAUSE, 1, 0);
+        Text_Add(s_InsertController1, 0x1C, 0x3A, 0x64, 0x64, 0x64, 0, -1, TEXT_ID_PAUSE, PAUSE_VIEWS(1), 0);
         g_PausePadMsg = 1;
     }
     if (g_PadModeReset2[0] != 0) {
-        Text_Add(s_InsertController2, 0x1C, 0x26, 0x64, 0x64, 0x64, 0, -1, TEXT_ID_PAUSE, 2, 0);
+        Text_Add(s_InsertController2, 0x1C, VIEW_H2(0x26 + 0x78, 0x26), 0x64, 0x64, 0x64, 0, -1, TEXT_ID_PAUSE, PAUSE_VIEWS(2), 0);
         g_PausePadMsg2 = 1;
     }
     if (g_PauseResumeSel != 0) {
-        Text_Add(s_Continue, 0x64, 0x58, 0x80, 0x40, 0x40, 0, -1, TEXT_ID_PAUSE, 2, 0);
-        Text_Add(s_Quit, 0x184, 0x58, 0x3F, 0x3F, 0x3F, 0, -1, TEXT_ID_PAUSE, 2, 0);
+        Text_Add(s_Continue, 0x64, VIEW_H2(0x58 + 0x78, 0x58), 0x80, 0x40, 0x40, 0, -1, TEXT_ID_PAUSE, PAUSE_VIEWS(2), 0);
+        Text_Add(s_Quit, 0x184, VIEW_H2(0x58 + 0x78, 0x58), 0x3F, 0x3F, 0x3F, 0, -1, TEXT_ID_PAUSE, PAUSE_VIEWS(2), 0);
     } else {
-        Text_Add(s_Continue, 0x64, 0x58, 0x3F, 0x3F, 0x3F, 0, -1, TEXT_ID_PAUSE, 2, 0);
-        Text_Add(s_Quit, 0x184, 0x58, 0x80, 0x40, 0x40, 0, -1, TEXT_ID_PAUSE, 2, 0);
+        Text_Add(s_Continue, 0x64, VIEW_H2(0x58 + 0x78, 0x58), 0x3F, 0x3F, 0x3F, 0, -1, TEXT_ID_PAUSE, PAUSE_VIEWS(2), 0);
+        Text_Add(s_Quit, 0x184, VIEW_H2(0x58 + 0x78, 0x58), 0x80, 0x40, 0x40, 0, -1, TEXT_ID_PAUSE, PAUSE_VIEWS(2), 0);
     }
 }
 
 /* Confirmación de salida (sí / no). */
 static inline void DrawConfirm(void) {
-    Text_Add(s_Quit, 0xE8, 0x44, 0x80, 0x60, 0x14, 0, -1, TEXT_ID_PAUSE, 1, 0);
-    Text_Add(s_AreYouSure, 0xB2, 0x66, 0x80, 0x60, 0x14, 0, -1, TEXT_ID_PAUSE, 1, 0);
-    Text_Add(s_XToAcceptStartToContinue, 0x30, 0x44, 0x5E, 0x5E, 0x5E, 0, -1, TEXT_ID_PAUSE, 2, 0);
+    Text_Add(s_Quit, 0xE8, 0x44, 0x80, 0x60, 0x14, 0, -1, TEXT_ID_PAUSE, PAUSE_VIEWS(1), 0);
+    Text_Add(s_AreYouSure, 0xB2, 0x66, 0x80, 0x60, 0x14, 0, -1, TEXT_ID_PAUSE, PAUSE_VIEWS(1), 0);
+    Text_Add(s_XToAcceptStartToContinue, 0x30, VIEW_H2(0x44 + 0x78, 0x44), 0x5E, 0x5E, 0x5E, 0, -1, TEXT_ID_PAUSE, PAUSE_VIEWS(2), 0);
     if (g_PauseNoSel != 0) {
-        Text_Add(s_Yes, 0x136, 0x10, 0x3F, 0x3F, 0x3F, 0, -1, TEXT_ID_PAUSE, 2, 0);
-        Text_Add(s_No, 0xB2, 0x10, 0x80, 0x40, 0x40, 0, -1, TEXT_ID_PAUSE, 2, 0);
+        Text_Add(s_Yes, 0x136, VIEW_H2(0x10 + 0x78, 0x10), 0x3F, 0x3F, 0x3F, 0, -1, TEXT_ID_PAUSE, PAUSE_VIEWS(2), 0);
+        Text_Add(s_No, 0xB2, VIEW_H2(0x10 + 0x78, 0x10), 0x80, 0x40, 0x40, 0, -1, TEXT_ID_PAUSE, PAUSE_VIEWS(2), 0);
     } else {
-        Text_Add(s_Yes, 0x136, 0x10, 0x80, 0x40, 0x40, 0, -1, TEXT_ID_PAUSE, 2, 0);
-        Text_Add(s_No, 0xB2, 0x10, 0x3F, 0x3F, 0x3F, 0, -1, TEXT_ID_PAUSE, 2, 0);
+        Text_Add(s_Yes, 0x136, VIEW_H2(0x10 + 0x78, 0x10), 0x80, 0x40, 0x40, 0, -1, TEXT_ID_PAUSE, PAUSE_VIEWS(2), 0);
+        Text_Add(s_No, 0xB2, VIEW_H2(0x10 + 0x78, 0x10), 0x3F, 0x3F, 0x3F, 0, -1, TEXT_ID_PAUSE, PAUSE_VIEWS(2), 0);
     }
 }
 
@@ -1076,13 +1090,13 @@ void Match_ShowResults(void) {
     Player_HideScore(g_pPlayerObj, ctl);
     Player_HideScore(g_pPlayerObj2, c2);
     sprintf(g_ResultText1, s_NameScoreFmt, Match_CharacterName(ctl->pad), ctl->kills);
-    Text_Add(g_ResultText1, 0xAD, 0x28, 0x80, 0x80, 0x20, 0, -1, TEXT_ID_NONE, 1 << ctl->pad, 0);
+    Text_Add(g_ResultText1, 0xAD, VIEW_H2(0x64, 0x28), 0x80, 0x80, 0x20, 0, -1, TEXT_ID_NONE, 1 << ctl->pad, 0);
     sprintf(g_ResultExit1, s_PressSelectToExit);
-    Text_Add(g_ResultExit1, 0x87, 0x50, 0x80, 0x80, 0x20, 0, -1, TEXT_ID_NONE, 1 << ctl->pad, 0);
+    Text_Add(g_ResultExit1, 0x87, VIEW_H2(0x8C, 0x50), 0x80, 0x80, 0x20, 0, -1, TEXT_ID_NONE, 1 << ctl->pad, 0);
     sprintf(g_ResultText2, s_NameScoreFmt, Match_CharacterName(c2->pad), c2->kills);
-    Text_Add(g_ResultText2, 0xAD, 0x28, 0x80, 0x80, 0x20, 0, -1, TEXT_ID_NONE, 1 << c2->pad, 0);
+    Text_Add(g_ResultText2, 0xAD, VIEW_H2(0x64, 0x28), 0x80, 0x80, 0x20, 0, -1, TEXT_ID_NONE, 1 << c2->pad, 0);
     sprintf(g_ResultExit2, s_PressSelectToExit);
-    Text_Add(g_ResultExit2, 0x87, 0x50, 0x80, 0x80, 0x20, 0, -1, TEXT_ID_NONE, 1 << c2->pad, 0);
+    Text_Add(g_ResultExit2, 0x87, VIEW_H2(0x8C, 0x50), 0x80, 0x80, 0x20, 0, -1, TEXT_ID_NONE, 1 << c2->pad, 0);
     AnnounceLeader();
     g_MatchOver = 1;
 }

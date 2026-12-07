@@ -126,7 +126,9 @@ pub fn init(window: &impl raw_window_handle::HasWindowHandle) {
         crate::log!("gfx: MOH_RENDER=soft, la ventana la pinta la GPU por software");
         return;
     }
-    let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) else { return };
+    let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) else {
+        return;
+    };
     let path = dir.join("moh_gfx.dll");
     let wide: Vec<u16> = path.as_os_str().to_string_lossy().encode_utf16().chain([0]).collect();
     let module = unsafe { LoadLibraryW(wide.as_ptr()) };
@@ -197,7 +199,8 @@ pub fn init(window: &impl raw_window_handle::HasWindowHandle) {
             present: std::mem::transmute(p[9]),
             capture: std::mem::transmute(p[10]),
         });
-        PX = Box::into_raw(vec![Px { key: 0, gen: 0, x: 0.0, y: 0.0, w: 0.0 }; PX_SIZE].into_boxed_slice()) as *mut [Px; PX_SIZE];
+        PX = Box::into_raw(vec![Px { key: 0, gen: 0, x: 0.0, y: 0.0, w: 0.0 }; PX_SIZE].into_boxed_slice())
+            as *mut [Px; PX_SIZE];
         // MOH_SUBPIXEL=0: los vértices en píxeles enteros, como en la consola (tiemblan al moverse).
         PX_ON = std::env::var("MOH_SUBPIXEL").map_or(true, |v| v != "0");
         // MOH_PERSPECTIVE=1: texturas con corrección de perspectiva (la consola las interpola en línea recta).
@@ -419,6 +422,7 @@ pub fn wide() -> bool {
 
 /// Se ha cargado el overlay `file`.
 pub fn on_overlay(file: &str) {
+    fullview_overlay(file);
     let cfg = std::env::var("MOH_WIDE").is_ok_and(|v| v != "0" && !v.is_empty());
     let on = cfg && (file == "LEVEL.BIN" || file == "LEVEL2P.BIN");
     unsafe {
@@ -433,4 +437,75 @@ pub fn on_overlay(file: &str) {
 #[no_mangle]
 pub extern "C" fn port_widescreen() -> i32 {
     wide() as i32
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Pantalla propia en la pantalla partida (MOH_FULLVIEW=1; en red, siempre salvo MOH_FULLVIEW=0).
+//
+// LEVEL2P dibuja las dos vistas a altura completa, sin doble búfer: la del jugador 1 en (0, 0) y la del 2 en (0, 240)
+// (src/level2p/display.c). Dibujar cambia la partida (las poses de los modelos y lo que se ha visto se calculan al
+// dibujar), así que en red los dos PCs dibujan las dos y cada uno enseña la de su jugador; en un solo PC, F3 cambia de
+// vista. Lo ve el juego, así que va en las grabaciones (replay.rs).
+
+static mut FULL_ON: bool = false;
+static mut FULL_SHOWN: bool = false;
+static mut FULL_VIEW: usize = 0;
+
+fn fullview_overlay(file: &str) {
+    let cfg = std::env::var("MOH_FULLVIEW").is_ok_and(|v| v != "0" && !v.is_empty());
+    let on = cfg && file == "LEVEL2P.BIN";
+    unsafe {
+        if on != FULL_ON {
+            crate::log!("pantalla propia: {}", if on { "sí" } else { "no" });
+        }
+        FULL_ON = on;
+        FULL_SHOWN = false;
+        // En un solo PC, la vista que se enseña al empezar: MOH_FULLVIEW_PLAYER=2, la del jugador 2.
+        FULL_VIEW = std::env::var("MOH_FULLVIEW_PLAYER").is_ok_and(|v| v.trim() == "2") as usize;
+    }
+}
+
+/// Para el C del juego: LEVEL2P dibuja cada vista a pantalla completa.
+#[no_mangle]
+pub extern "C" fn port_fullview() -> i32 {
+    unsafe { FULL_ON as i32 }
+}
+
+/// El C de LEVEL2P ha puesto la pantalla a pantalla completa (InitDisplay): desde aquí se enseña una sola vista.
+#[no_mangle]
+pub extern "C" fn port_fullview_shown() {
+    unsafe { FULL_SHOWN = FULL_ON }
+}
+
+/// Para el C del juego: el jugador cuya vista enseña este PC (0 o 1), o -1 si se enseñan las dos (pantalla partida).
+/// Solo para lo que no cambia la partida, como el volumen de los sonidos (cada PC oye desde su jugador).
+#[no_mangle]
+pub extern "C" fn port_fullview_player() -> i32 {
+    unsafe {
+        if !FULL_ON {
+            return -1;
+        }
+        (if crate::net::active() { crate::net::local_player() } else { FULL_VIEW }) as i32
+    }
+}
+
+/// La fila de la VRAM desde la que se enseña la pantalla, si se enseña una sola vista: la del jugador de este PC.
+pub fn fullview_y() -> Option<i32> {
+    unsafe {
+        if !FULL_SHOWN {
+            return None;
+        }
+        let v = if crate::net::active() { crate::net::local_player() } else { FULL_VIEW };
+        Some(240 * v as i32)
+    }
+}
+
+/// En un solo PC, cambia la vista que se enseña (F3).
+pub fn fullview_toggle() {
+    unsafe {
+        if FULL_SHOWN && !crate::net::active() {
+            FULL_VIEW ^= 1;
+            crate::log!("pantalla propia: vista del jugador {}", FULL_VIEW + 1);
+        }
+    }
 }

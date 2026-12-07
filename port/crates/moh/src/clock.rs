@@ -32,6 +32,11 @@ fn fast() -> bool {
     *F.get_or_init(|| std::env::var_os("MOH_FAST").is_some())
 }
 
+/// MOH_FAST: no se espera al tiempo real.
+pub fn is_fast() -> bool {
+    fast()
+}
+
 /// La hora del juego, en muestras desde el arranque.
 pub fn now() -> u64 {
     unsafe { NOW }

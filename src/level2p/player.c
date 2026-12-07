@@ -846,11 +846,11 @@ void PlayerApplyOptions(Obj *obj, PlayerCtl *ctl, s32 pad) {
     }
     if (zoomAim != 0) {
         ctl->crossRangeX = 0xD0;
-        ctl->crossRangeY = 0x2B;
+        ctl->crossRangeY = VIEW_H2(0x56, 0x2B);
         ctl->flags |= PL_ZOOM_AIM;
     } else {
         ctl->crossRangeX = 0x40;
-        ctl->crossRangeY = 0xF;
+        ctl->crossRangeY = VIEW_H2(0x1E, 0xF);
         ctl->flags &= ~PL_ZOOM_AIM;
     }
     if (slowAim) {
@@ -905,7 +905,7 @@ s32 Player_NextSlot(Obj *obj) {
     u8 cur = ctl->slot;
     s8 i = cur + 1;
 
-    if (i >= g_SlotCount) {
+    if (i >= NSLOTS(ctl)) {
         i = 0;
     }
     while (i != (s8)cur) {
@@ -913,7 +913,7 @@ s32 Player_NextSlot(Obj *obj) {
             return i;
         }
         i++;
-        if (i >= g_SlotCount) {
+        if (i >= NSLOTS(ctl)) {
             i = 0;
         }
     }
@@ -1095,7 +1095,7 @@ void Player_Update(Obj *obj) {
             u8 *slotWeapons;
 
             Obj_SetVar(obj, PVAR_NEXT_WEAPON, 0);
-            slotWeapons = g_SlotWeapons;
+            slotWeapons = SLOTS(ctl);
             w = n;
             slotWeapons += w;
             ctl->slot = n;
@@ -1106,7 +1106,7 @@ void Player_Update(Obj *obj) {
             Player_SelectWeapon(obj);
         } else {
             s8 w = ctl->slot;
-            u8 k = g_SlotWeapons[w];
+            u8 k = SLOTS(ctl)[w];
 
             if ((k == WPN_GRENADE || k == WPN_GERMAN_GRENADE) && ctl->clip[w] == 0 && ctl->ammo[w] == 0) {
                 ctl->slot = Player_NextSlot(obj);
@@ -1136,7 +1136,7 @@ void Player_Update(Obj *obj) {
                 Player_PickSpawnPoint(obj);
             }
             Obj_NotifyTriggers(obj);
-            if (ctl->switching == 0 && !(g_Weapons[g_SlotWeapons[ctl->slot]].flags & WEAPON_NO_CLIP) &&
+            if (ctl->switching == 0 && !(g_Weapons[SLOTS(ctl)[ctl->slot]].flags & WEAPON_NO_CLIP) &&
                 Player_Reload(obj) == 0) {
                 Obj_SetVar(obj, PVAR_EMPTY, 1);
             }
@@ -1268,7 +1268,7 @@ void Player_Update(Obj *obj) {
         {
             s8 w = ctl->slot;
 
-            if (!(g_Weapons[g_SlotWeapons[w]].flags & WEAPON_NO_CLIP) && ctl->clip[w] == 0 && ctl->fireWait <= 0 &&
+            if (!(g_Weapons[SLOTS(ctl)[w]].flags & WEAPON_NO_CLIP) && ctl->clip[w] == 0 && ctl->fireWait <= 0 &&
                 ctl->ammo[w] != 0) {
                 Player_Reload(obj, w);
             }
@@ -1359,7 +1359,7 @@ void Player_UseWeapon(Obj *obj) {
                 ctl->autoFire = ctl->fireDelay;
                 ctl->fireWait = abs(ctl->fireDelay);
             }
-        } else if (!(g_Weapons[g_SlotWeapons[ctl->slot]].flags & WEAPON_NO_CLIP)) {
+        } else if (!(g_Weapons[SLOTS(ctl)[ctl->slot]].flags & WEAPON_NO_CLIP)) {
             Player_Fire(obj, g_Weapons[ctl->weapon].rearJoint, g_Weapons[ctl->weapon].tipJoint,
                           Obj_GetVar(PVAR_FIRE, obj) & 0xFF);
         }
@@ -1418,6 +1418,13 @@ void Player_DrawScope(Obj *obj) {
     m.t[0] = 0;
     m.t[1] = 0;
     m.t[2] = 0xC9;
+#ifdef PORT
+    /* Pantalla propia: la vista es de pantalla completa y la máscara va como en LEVEL (escala 1 en X, 0x780 en Y). */
+    if (port_fullview()) {
+        MTX_W(&m, 0) = 0x1000;
+        MTX_W(&m, 2) = 0x780;
+    }
+#endif
     gte_SetRotMatrix(&m);
     gte_SetTransMatrix(&m);
     gte_SetGeomScreen(400);
@@ -1453,6 +1460,13 @@ void Player_DrawScope(Obj *obj) {
         }
     }
     gte_SetGeomScreen(g_DrawCtx.projDist);
+#ifdef PORT
+    /* Pantalla propia: la máscara ya cubre la pantalla, como en LEVEL; sin rectángulos ni cruz. */
+    if (port_fullview()) {
+        Prim_End(prim);
+        return;
+    }
+#endif
     /* Dos rectángulos oscuros tapan los lados que la máscara no cubre (0-0x80 y 0x180-0x200) y dos líneas grises
        forman la cruz en el centro de la mitad de pantalla. */
     x = 0;
@@ -1863,7 +1877,7 @@ static __inline__ void inl_SetupPlayer(Obj *obj, PlayerCtl *ctl, s32 opt) {
     ctl->padType = -1;
     ctl->flags = PL_ZOOM_AIM;
     ctl->crossRangeX = 0xD0;
-    ctl->crossRangeY = 0x2B;
+    ctl->crossRangeY = VIEW_H2(0x56, 0x2B);
     PlayerApplyOptions(obj, ctl, opt);
 }
 
@@ -1932,10 +1946,10 @@ void Player_Init(Obj *obj) {
     mode = ctl->ctlMode;
     if (mode == CMODE_AIM_ROCKET) {
         ctl->crossX = 0x10E;
-        ctl->crossY = 0x37;
+        ctl->crossY = VIEW_H2(0x73, 0x37);
     } else {
         ctl->crossX = 0x100;
-        ctl->crossY = 0x47;
+        ctl->crossY = VIEW_H2(0x83, 0x47);
     }
     ctl->crossDX = 0;
     ctl->crossDY = 0;
@@ -2571,7 +2585,7 @@ void Player_SelectWeapon(Obj *obj) {
     ctl->flags &= ~PL_AIMING;
     /* Modelo del arma nueva con la animación de sacarla, icono, arma del cuerpo visible y la variable de cargador
        vacío. */
-    ctl->weapon = g_SlotWeapons[ctl->slot];
+    ctl->weapon = SLOTS(ctl)[ctl->slot];
     FreeRenderObject(obj->render, obj, 0);
     ctl->aimZoom = g_Weapons[ctl->weapon].aimZoom;
     ctl->fireDelay = g_Weapons[ctl->weapon].fireDelay;
@@ -2580,7 +2594,7 @@ void Player_SelectWeapon(Obj *obj) {
     Obj_UpdateAnim(obj);
     Player_SetHudIcon(obj);
     Player_InitBodyWeapon(obj, ctl, 1);
-    if (ctl->clip[ctl->slot] != 0 || (g_Weapons[g_SlotWeapons[ctl->slot]].flags & WEAPON_NO_CLIP)) {
+    if (ctl->clip[ctl->slot] != 0 || (g_Weapons[SLOTS(ctl)[ctl->slot]].flags & WEAPON_NO_CLIP)) {
         Obj_SetVar(obj, PVAR_EMPTY, 0);
     } else {
         Obj_SetVar(obj, PVAR_EMPTY, 1);
@@ -2738,7 +2752,7 @@ void Player_UpdateAim(Obj *obj, PlayerCtl *ctl) {
     viewInv.t[0] = 0;
     viewInv.t[1] = 0;
     viewInv.t[2] = 0;
-    centerY = (ctl->recoil >> 16) + 0x3C;
+    centerY = (ctl->recoil >> 16) + VIEW_H2(0x78, 0x3C);
     x = (ctl->crossX - 0x100) << 6;
     y = (ctl->crossY - centerY) << 6;
     z = ctl->zoom << 6;
@@ -2945,14 +2959,14 @@ void Player_CenterCrosshair(Obj *obj, PlayerCtl *ctl, s32 pad) {
     } else {
         ctl->crossX = 0x100 - ctl->crossRangeX;
     }
-    u = (((ctl->aimPitch * 3) >> 2) * 0x3C) / CtlDigitalGetMax(pad, AXIS_PITCH);
+    u = (((ctl->aimPitch * 3) >> 2) * VIEW_H2(0x78, 0x3C)) / CtlDigitalGetMax(pad, AXIS_PITCH);
     ctl->aimPitch = (ctl->aimPitch * 3) >> 2;
     if (libc_abs(u) <= ctl->crossRangeY) {
-        ctl->crossY = u + 0x47;
+        ctl->crossY = u + VIEW_H2(0x83, 0x47);
     } else if (ctl->aimPitch > 0) {
-        ctl->crossY = ctl->crossRangeY + 0x47;
+        ctl->crossY = ctl->crossRangeY + VIEW_H2(0x83, 0x47);
     } else {
-        ctl->crossY = 0x47 - ctl->crossRangeY;
+        ctl->crossY = VIEW_H2(0x83, 0x47) - ctl->crossRangeY;
     }
 }
 
@@ -3208,20 +3222,20 @@ void Player_Control(Obj *obj, s32 pad) {
                 MATCH_BARRIER();
                 u = aimPitch;
                 MATCH_OPAQUE(u);
-                q = u * 60 / max;
+                q = u * VIEW_H2(120, 60) / max;
             }
             v >>= 1;
             if (libc_abs((s16) q) <= ctl->crossRangeY) {
-                ctl->crossY = q + 0x47;
+                ctl->crossY = q + VIEW_H2(0x83, 0x47);
             } else {
                 s32 lim;
 
                 if (ctl->aimPitch > 0) {
-                    ctl->crossY = ctl->crossRangeY + 0x47;
-                    ctl->aimPitch = ctl->crossRangeY * max / 60;
+                    ctl->crossY = ctl->crossRangeY + VIEW_H2(0x83, 0x47);
+                    ctl->aimPitch = ctl->crossRangeY * max / VIEW_H2(120, 60);
                 } else {
-                    ctl->crossY = 0x47 - ctl->crossRangeY;
-                    ctl->aimPitch = -(ctl->crossRangeY * max) / 60;
+                    ctl->crossY = VIEW_H2(0x83, 0x47) - ctl->crossRangeY;
+                    ctl->aimPitch = -(ctl->crossRangeY * max) / VIEW_H2(120, 60);
                 }
                 ctl->pitch -= v;
                 obj->rot.x -= v;
@@ -3251,10 +3265,10 @@ void Player_Control(Obj *obj, s32 pad) {
         obj->spin.x = 0;
         if (mode == CMODE_AIM_ROCKET) {
             ctl->crossX = 0x10E;
-            ctl->crossY = 0x37;
+            ctl->crossY = VIEW_H2(0x73, 0x37);
         } else {
             ctl->crossX = 0x100;
-            ctl->crossY = 0x47;
+            ctl->crossY = VIEW_H2(0x83, 0x47);
         }
     }
     PlayerAxis(pad, AXIS_YAW, &v);
@@ -3399,8 +3413,8 @@ void Player_ShowScore(Obj *obj, PlayerCtl *ctl) {
         pc3 = g_pPlayerObj2->ctl;
         text2 = ctl->scoreText[1];
         sprintf(text2, s_NameScoreFmt2, Match_CharacterName(pc3->pad), pc3->kills);
-        Text_Add(text1, 0xAA, 0x30, 0x80, 0x80, 0x80, 0, -1, (ctl->pad + TEXT_ID_SCORE) & 0xFF, 1 << ctl->pad, 0);
-        Text_Add(text2, 0xAA, 0x3C, 0x80, 0x80, 0x80, 0, -1, (ctl->pad + TEXT_ID_SCORE) & 0xFF, 1 << ctl->pad, 0);
+        Text_Add(text1, 0xAA, VIEW_H2(0x6C, 0x30), 0x80, 0x80, 0x80, 0, -1, (ctl->pad + TEXT_ID_SCORE) & 0xFF, 1 << ctl->pad, 0);
+        Text_Add(text2, 0xAA, VIEW_H2(0x78, 0x3C), 0x80, 0x80, 0x80, 0, -1, (ctl->pad + TEXT_ID_SCORE) & 0xFF, 1 << ctl->pad, 0);
         /* Con límite de tiempo, el que queda en minutos y segundos (30 tics por segundo). */
         if (g_MatchTimeLimit != -1U) {
             u32 minutes;
@@ -3417,7 +3431,7 @@ void Player_ShowScore(Obj *obj, PlayerCtl *ctl) {
             }
             timeText = ctl->scoreText[2];
             sprintf(timeText, s_TimeFmt, minutes, seconds);
-            Text_Add(timeText, 0xAA, 0x48, 0x80, 0x80, 0x80, 0, -1, (ctl->pad + TEXT_ID_SCORE) & 0xFF, 1 << ctl->pad, 0);
+            Text_Add(timeText, 0xAA, VIEW_H2(0x84, 0x48), 0x80, 0x80, 0x80, 0, -1, (ctl->pad + TEXT_ID_SCORE) & 0xFF, 1 << ctl->pad, 0);
         }
         ctl->scoreShown = 1;
     }

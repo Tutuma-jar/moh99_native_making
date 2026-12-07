@@ -296,6 +296,12 @@ void Camera_Init(Obj *obj) {
     setVec3(&b, 0x2000000, 0x1800000, 0);
 #else
     setVec3(&b, 0x2000000, 0xC00000, 0);
+#ifdef PORT
+    /* Pantalla propia (src/level2p/display.c): cada vista de pantalla completa, como en LEVEL. */
+    if (port_fullview()) {
+        b.y = 0x1800000;
+    }
+#endif
 #endif
 #ifdef PORT
     /* Panorámico (port/crates/moh/src/gfx.rs): el GTE estrecha la X de lo que proyecta a 3/4, así que la ventana de

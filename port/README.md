@@ -79,7 +79,8 @@ El juego es determinista: el tiempo que ve (retrazados, la música, el CD, los v
 a fotograma, vaya el PC rápido o lento (si va lento, el juego se ralentiza en vez de saltarse fotogramas).
 
 - `MOH_RECORD=partida.rec` graba los botones de cada retrazado, la tarjeta de memoria con la que se empieza, los
-  ganchos de depuración (`MOH_DEBUG`, `MOH_AUTOWIN`, `MOH_LEVEL`) y, en cada retrazado, la huella de la memoria del
+  variables que cambian lo que hace el juego (`MOH_DEBUG`, `MOH_AUTOWIN`, `MOH_LEVEL`, `MOH_WIDE`, `MOH_FULLVIEW`,
+  `MOH_MATCH`, `MOH_LOBBY`, `MOH_CHEATS`), las partidas a dos que empiezan sin los menús (desde la versión 5) y, en cada retrazado, la huella de la memoria del
   juego (los datos del SLUS y de cada overlay, la RAM del juego, el scratchpad, la VRAM y la RAM de sonido).
 - `MOH_REPLAY=partida.rec` la repite, también las grabadas antes del ratón (sin teclado ni mandos; la tarjeta, la de la grabación y solo en memoria) y
   compara la huella en cada retrazado. Al acabar sale con código 0 si todas coinciden y 3 si no; `moh.log` dice el
@@ -105,26 +106,66 @@ uv run --no-project python tools\diff_dumps.py a\volcado_941 b\volcado_941
 
 ## Jugar en red
 
-La pantalla partida, con cada jugador en su PC. Por la red solo van los mandos: los dos PCs ejecutan la misma partida
-entera, desde el arranque, con los mismos mandos en cada retrazado (*lockstep*), así que el juego tiene que hacer
+El modo de dos jugadores, con cada jugador en su PC y su vista a pantalla completa. Por la red solo van los mandos:
+los dos PCs ejecutan la misma partida entera, desde el arranque, con los mismos mandos en cada retrazado (*lockstep*), así que el juego tiene que hacer
 exactamente lo mismo en los dos (lo que comprueban las grabaciones, arriba).
 
 ```powershell
-$env:MOH_HOST=7777; .\target\i686-pc-windows-msvc\release\moh.exe                    # el anfitrión: jugador 1, lleva los menús
+$env:MOH_HOST=7777; $env:MOH_LOBBY=1; .\target\i686-pc-windows-msvc\release\moh.exe  # el anfitrión: jugador 1
 $env:MOH_JOIN="192.168.1.20:7777"; .\target\i686-pc-windows-msvc\release\moh.exe     # el otro: jugador 2
 ```
 
+- Mientras espera, el anfitrión enseña una pantalla con su IP. Con `MOH_LOBBY=1` (lo pone el lanzador), al unirse el
+  otro los dos pasan a la **sala de espera** (`src/lobby.rs`), hecha con los gráficos de los menús del disco (`MUNIF`,
+  `MMULTOPT`, `MLOAD`; `src/assets.rs` los lee de la imagen). Primero, el tablón de uniformes, con la IP de cada uno:
+  cada jugador elige su uniforme y su juego de armas (↑↓ elige qué cambiar, ←→ lo cambia; no se puede coger el
+  uniforme del otro) y X o Start (Z o Intro) marca listo. Con los dos listos se pasa a votar el mapa, en el tablón de
+  opciones con los siete mapas: cada uno vota uno con las flechas y X (círculo quita el voto), y el anfitrión elige
+  además el límite, debajo. Se juega el mapa votado o, si los votos no coinciden, uno de los dos a suertes. Cada botón suena con
+  los sonidos de los menús (`src/sfx.rs`, del banco de la shell; se mezclan aparte, sin tocar la SPU). La partida
+  empieza sin pasar por la shell, y al acabar se vuelve a la sala. Las elecciones van por la conexión TCP del saludo. Sin
+  `MOH_LOBBY`, el anfitrión lleva los menús de la consola como siempre.
+- **Cada jugador lleva su juego de armas** (en el original es uno para los dos): `src/level/port_wset.h` carga también
+  el del jugador 2. Sus texturas van a otro sitio de la VRAM (x 832-959, y 0-255, libre en todos los escenarios; sus
+  paletas, a huecos libres de los que se apuntan al cargar) y sus modelos leen de ahí; sus sonidos se mezclan muestra
+  a muestra con los del primero en los bancos 1 y 2 (cada juego pone cada sonido en el mismo número de muestra). Las
+  ranuras del jugador 2 son otras (`SLOTS`/`NSLOTS` en `src/level/level.h`); la munición del suelo de un arma que no
+  lleva se queda para el otro, y lo que suelta al morir solo da la de las armas que tiene el que lo coge. Las 140
+  combinaciones (7 escenarios × 20 parejas de juegos) caben en VRAM; si alguna no cupiera, el jugador 2 llevaría el
+  del 1.
+- **Cada uno ve su vista** a pantalla completa (`MOH_FULLVIEW`, que el anfitrión pone solo): LEVEL2P dibuja las dos
+  vistas a 512×240 (la del 1 en y 0, la del 2 en y 240), y cada PC enseña la suya. Las dos se siguen dibujando en los
+  dos PCs porque dibujar cambia la partida (la pose de los modelos, lo que se ve), y el juego lo usa para los impactos.
+  Para probarlo en un PC: `MOH_FULLVIEW=1` (y `MOH_FULLVIEW_PLAYER=2` para empezar viendo al 2); F3 cambia de vista.
+- `MOH_MATCH=escenario,límite,uniforme1,uniforme2,armas1[,armas2]` empieza directamente esa partida, sin sala ni
+  menús (para pruebas y grabaciones); va en la grabación. Escenarios 0-6 en el orden de la shell, límites 0-7 (2, 5,
+  10 y 21 minutos, sin límite, 3, 10 y 21 victorias), uniformes 0-27, juegos de armas 0-4. `MOH_CHEATS=40` enciende
+  trucos (`GameOpts.cheatsOn`, en hexadecimal; 40 es munición infinita) para probar.
 - Los dos tienen que tener **el mismo `moh.exe` y la misma imagen del disco** (el saludo lo comprueba): lo más fácil es
   copiar la carpeta del juego compilado de un PC al otro. El motor (`moh_engine.dll`) mejor también, aunque no lo exige.
 - El anfitrión abre el puerto en TCP y UDP (en Internet, hay que redirigirlo en su router; el que se une no necesita
   nada). `MOH_HOST=127.0.0.1:7777` escucha solo en esa dirección (para probar en un mismo PC).
 - Cada uno juega con su teclado, su mando o su ratón (`MOH_MOUSE`) como si fuera el jugador 1, y le llega a su
-  jugador. El anfitrión elige en los menús; el del otro solo cuenta en la partida.
+  jugador. Sin la sala, el anfitrión elige en los menús; el del otro solo cuenta en la partida.
 - El anfitrión le manda al otro las variables que cambian lo que hace el juego (`MOH_WIDE`, `MOH_DEBUG`…) y su
   tarjeta de memoria, con la que juegan los dos (el otro no la guarda).
-- Lo que se pulsa se aplica `MOH_NET_DELAY` retrazados después (lo decide el anfitrión; 4 por defecto, unos 67 ms):
-  tiene que bastar para que llegue al otro PC, o el juego espera a que llegue (`moh.log` apunta cada 1 200
-  retrazados las esperas y, si alguna pasa de 100 ms, en qué retrazado). Con más distancia, más retardo.
+- Lo que se pulsa se aplica unos retrazados después (el retardo): tiene que bastar para que llegue al otro PC, o el
+  juego espera a que llegue. Lo elige el anfitrión al arrancar: mide la ida y vuelta con 16 pings y pone lo que tarda
+  un mando en llegar y leerse, con margen para lo que varía (4 retrazados, unos 67 ms, como poco). `MOH_NET_DELAY=n`
+  lo fija. Para que las esperas sean raras, además:
+  - los mandos solo cambian en los retrazados pares (el juego los lee a 30 por segundo; lo pulsado o movido en un
+    impar pasa al siguiente), así que solo se espera en los pares;
+  - cada paquete lleva el retrazado y la hora de quien lo manda: cada PC sabe cuánto va por delante del otro, y el
+    que va por delante se frena 1-2 ms por retrazado hasta igualarse, en vez de toparse con una espera entera;
+  - si aun así hay que esperar más de 100 ms, el sonido se apaga suave en vez de cortarse en seco.
+
+  `moh.log` apunta cada 1 200 retrazados las esperas, la ida y vuelta, el retardo, cuánto va por delante y cuánto se
+  ha frenado, y cada espera de más de 100 ms. Con 40 ms de retardo en cada sentido y un 5 % de paquetes perdidos,
+  las esperas pasan de 56 (1 s en total) a 5 (15 ms).
+- Cada PC oye desde su jugador: en la pantalla partida original cada altavoz era de un jugador (`Sound_CalcVolume`
+  de LEVEL2P, `src/level/sound.c`); con la vista propia, bajo `PORT`, el volumen y el lado se calculan como en un
+  jugador desde el de este PC (`port_fullview_player`). Solo cambia el volumen de las voces, que no entra en la
+  partida.
 - Cada 8 retrazados los dos comparan la huella de la memoria del juego: si no coincide, `moh.log` dice
   `DESINCRONIZADA` y en qué retrazado. Para buscar la causa, grabar los dos (`MOH_RECORD`): las grabaciones de los dos
   PCs tienen que ser iguales byte a byte, y cada una se repite sin red.
@@ -148,10 +189,10 @@ Compila en release antes de copiar (con `-SinCompilar`, no); `-ConDisco` copia t
 busca el disco primero junto a sí mismo.
 
 El lanzador (`crates/moh_launcher`, con egui) elige cómo jugar: en un PC, crear partida en red (enseña la IP local
-de este PC y deja elegir el puerto y el retardo) o unirse (la IP y el puerto del otro); y las opciones (ratón y
+de este PC y deja elegir el puerto y el retardo, automático por defecto) o unirse (la IP y el puerto del otro); y las opciones (ratón y
 teclado con su sensibilidad, panorámico, perspectiva, resolución, sin GPU). Arranca `moh.exe` con las variables de
-entorno de arriba y, mientras el juego espera al otro jugador (sin ventana todavía), enseña lo último que `moh.log`
-dice de la red; al cerrarse el juego, dice por qué (el otro ha salido, no contesta, no le deja entrar…). Lo elegido se
+entorno de arriba (en red, con la sala de espera: `MOH_LOBBY=1`) y, mientras el juego está abierto, enseña lo último
+que `moh.log` dice de la red; al cerrarse el juego, dice por qué (el otro ha salido, no contesta, no le deja entrar…). Lo elegido se
 guarda en `lanzador.ini`, junto a él; `--jugar` arranca enseguida con eso (para un acceso directo). Los dos PCs de una
 partida en red necesitan la misma carpeta: mejor armarla una vez y copiarla, porque un `moh.exe` enlazado en otra
 carpeta no sale igual y el saludo lo rechaza.
@@ -292,8 +333,9 @@ port/tools/verify_matching.sh [ruta del clon]   # copia include/ y src/ de este 
   y `camera.c` (bajo `PORT`) ensancha 4/3 el recorte horizontal de la vista, así que cabe un tercio más de escena en los
   mismos 512 píxeles, que la ventana estira a 16:9. Lo plano (marcador, textos, mira) se encoge a 3/4 en la DLL para que
   no salga ancho: en la tabla de cada vista es lo que va tras la entrada 0 (el escenario va antes), más lo que no va en
-  una tabla de vista y `DrawPrim`; los rellenos sin textura de todo el ancho (fundidos, separador de la pantalla
-  partida) se quedan como están.
+  una tabla de vista y `DrawPrim`; lo que va de borde a borde y es liso o semitransparente (los fundidos, que son de un
+  trozo de textura, al morir y reaparecer o al empezar; destellos, separador de la pantalla partida) se queda como
+  está, cubriendo todo el ancho.
 - Ratón (`MOH_MOUSE`, `src/mouse.rs`): en cada retrazado el motor lee cuánto se ha movido el cursor y lo devuelve al
   centro de la ventana, y pasa las teclas y los botones del ratón a los botones que el esquema de control de su jugador
   usa para cada acción (`g_CtlActMask` y `g_CtlDigital` del overlay cargado). `Player_Control`, en los dos
@@ -321,17 +363,29 @@ port/tools/verify_matching.sh [ruta del clon]   # copia include/ y src/ de este 
 
 ## Estado
 
-Fase 6 (jugar en red desde la pantalla partida) empezada. Hecho: la pantalla partida se graba y se repite igual
+Siguiente: fase 7 (cimientos para jugar en el navegador y con más jugadores), planificada en
+[docs/fase7.md](docs/fase7.md), sin empezar.
+
+Fase 6 (jugar en red desde la pantalla partida) cerrada. Hecho: la pantalla partida se graba y se repite igual
 (2 399 retrazados de LEVEL2P desde la shell, con los dos jugadores andando, girando y disparando; grabada en tiempo
 real y con sonido sale byte a byte igual que a toda velocidad y sin sonido), también con el ratón. Y el juego en red
 por lockstep (arriba), probado con dos procesos en el mismo PC: las grabaciones de los dos salen iguales byte a byte,
 también con 30 ms de retardo y un 10 % de paquetes perdidos en cada sentido, y con el ratón en el que se une (gira al
 jugador 2); la desincronización provocada se detecta en los dos en el mismo retrazado. Y con dos PCs de verdad en la
-misma red local, con la carpeta portátil (abajo): funciona. Sin probar aún: por Internet. Por hacer: que cada PC enseñe y suene solo su jugador (ahora los dos ven la
-pantalla partida entera) y, más adelante, *rollback* para que el retardo no se note.
+misma red local, con la carpeta portátil (abajo): funciona. Después, la vista propia a pantalla completa, la sala de
+espera y un juego de armas por jugador (arriba): comprobados con capturas de cada jugador, grabaciones que se repiten
+con todas las huellas iguales y dos procesos en red sin desincronizarse. Sin probar aún: por Internet, y con dos PCs
+la sala y los juegos de armas distintos. Después, cada PC oye desde su jugador, los fundidos cubren todo el
+panorámico y el lockstep elige solo el retardo y se sincroniza para no tener que esperar (arriba).
 
-Un cambio de esta fase en las grabaciones: la versión 4 guarda el ratón de cada jugador (las de antes se siguen
-leyendo). Y la pila del juego ya no se mueve con el motor (arriba): las grabaciones hechas antes de esto, al
+*Rollback* (que cada PC siga sin esperar al otro, adivinando sus mandos, y rehaga los fotogramas si se equivoca):
+medido con `MOH_PROFILE=1` (moh.log dice cada 600 retrazados en qué se va el tiempo), un fotograma de LEVEL2P con
+las dos vistas cuesta unos 25 ms, y casi todo (23 ms) es el rasterizador por software que pinta en la VRAM emulada;
+la lógica del juego, unos 1,4 ms. Rehacer fotogramas solo cabe sin pintarlos (la lógica no lee lo pintado). Falta
+guardar y restaurar el estado entero en un retrazado, incluida la pila del C.
+
+Cambios de esta fase en las grabaciones: la versión 4 guarda el ratón de cada jugador y la 5 las partidas que
+empiezan sin los menús (las de antes se siguen leyendo). Y la pila del juego ya no se mueve con el motor (arriba): las grabaciones hechas antes de esto, al
 repetirlas, pueden salir distintas desde que se carga una misión (una dirección de la pila en `g_pFloorPos`; visto
 con la pantalla partida), aunque la partida es la misma.
 

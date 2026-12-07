@@ -698,6 +698,50 @@ void Sound_CalcVolume(s32 idx, s16 *outL, s16 *outR, s32 range) {
     *outR = r << 6;
 }
 #else
+#ifdef PORT
+/* Con la pantalla propia de cada PC (en red), cada uno oye solo desde su jugador, con el reparto entre los dos lados
+   de un jugador (la versión de LEVEL, arriba). Solo cambia el volumen de las voces, que no entra en la partida: el
+   estado de las voces que lee el juego no depende de él, y los dos PCs siguen iguales. */
+static void Port_CalcVolume1(s32 idx, SVECTOR *pv, s16 *outL, s16 *outR, s32 range) {
+    SVECTOR v = *pv;
+    s32 a;
+    s32 vol;
+    s32 l;
+    s32 r;
+    s32 s;
+
+    vol = Sound_DistVolume(libc_abs(inl_Dist(&v)), range);
+    if (v.vz > 400) {
+        v.vx = v.vx / (libc_abs(v.vz) - 400);
+    }
+    a = libc_abs(v.vx);
+    if (a > 0x400) {
+        if (v.vx > 0) {
+            r = vol;
+            l = 0;
+        } else {
+            r = 0;
+            l = vol;
+        }
+    } else if (v.vx >= 0) {
+        r = ((a * 2 + 0x800) * vol) / 4096;
+        l = ((0x800 - a * 2) * vol) / 4096;
+    } else {
+        r = ((0x800 - a * 2) * vol) / 4096;
+        l = ((a * 2 + 0x800) * vol) / 4096;
+    }
+    if (g_LevelParams.stereo == 0) {
+        r = (l + r) >> 1;
+        l = r;
+    }
+    s = g_Voices[idx].volume >> 16;
+    r = (r * s) / 4096;
+    l = (l * s) / 4096;
+    *outL = l << 6;
+    *outR = r << 6;
+}
+#endif
+
 void Sound_CalcVolume(s32 idx, s16 *outL, s16 *outR, s32 range) {
     SVECTOR v;
     SVECTOR w;
@@ -709,6 +753,13 @@ void Sound_CalcVolume(s32 idx, s16 *outL, s16 *outR, s32 range) {
     Sound_ToListener(g_pCameraObj, (SVECTOR *) &g_Voices[idx].x, &v);
     Sound_ToListener(g_pCameraObj2, (SVECTOR *) &g_Voices[idx].x, &w);
     inl_PopMatrix();
+#ifdef PORT
+    /* Las dos cuentas de arriba se hacen siempre (la GTE queda igual en los dos PCs); se usa la del jugador local. */
+    if (port_fullview_player() >= 0) {
+        Port_CalcVolume1(idx, port_fullview_player() == 0 ? &v : &w, outL, outR, range);
+        return;
+    }
+#endif
     /* Con dos jugadores, cada canal es de uno: el izquierdo suena según la distancia al jugador 1 (el blanco de su
        cámara) y el derecho al 2, a mitad de volumen. Sin estéreo, el mayor en los dos. */
     l = libc_abs(inl_Dist(&v));

@@ -20,19 +20,102 @@ const POLLS_PER_VSYNC: u32 = 5;
 
 fn tick() {
     unsafe {
+        let mut prof = profile();
+        let t0 = prof.as_mut().map(|p| p.mark());
         POLLS = 0;
         let n = TICKS.load(Ordering::Relaxed);
         crate::replay::on_vsync(n);
         crate::net::on_vsync(n);
+        let t1 = prof.is_some().then(std::time::Instant::now);
         crate::clock::advance(crate::clock::FRAME);
+        let t2 = prof.is_some().then(std::time::Instant::now);
         let n = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
         crate::debug::tick(n);
         crate::video::present();
+        let t3 = prof.is_some().then(std::time::Instant::now);
         crate::psx::spu::pump();
+        if let (Some(p), Some(t0), Some(t1), Some(t2), Some(t3)) = (prof, t0, t1, t2, t3) {
+            p.add(n, t1 - t0, t3 - t2, t3.elapsed());
+        }
         if let Some(cb) = VSYNC_CB {
             cb();
         }
     }
+}
+
+/// `MOH_PROFILE=1`: cada 600 retrazados, moh.log dice en qué se va el tiempo de cada uno, de media: el juego (entre un
+/// retrazado y el siguiente: su lógica, el dibujo y el rasterizador de la VRAM), las huellas, presentar y el sonido.
+struct Profile {
+    since: std::time::Instant,
+    game: std::time::Duration,
+    hash: std::time::Duration,
+    present: std::time::Duration,
+    sound: std::time::Duration,
+    worst_game: std::time::Duration,
+    /// De lo del juego, lo que se va en DrawOTag (el rasterizador de la VRAM y el espejo de la GPU).
+    raster: std::time::Duration,
+    count: u32,
+}
+
+/// DrawOTag (gpu.rs) cuenta lo que tarda, para el perfil.
+pub fn add_raster(d: std::time::Duration) {
+    if let Some(p) = profile() {
+        p.raster += d;
+    }
+}
+
+impl Profile {
+    /// Fin del trabajo del juego de este retrazado.
+    fn mark(&mut self) -> std::time::Instant {
+        let now = std::time::Instant::now();
+        let g = now - self.since;
+        self.game += g;
+        self.worst_game = self.worst_game.max(g);
+        now
+    }
+
+    fn add(&mut self, n: u32, hash: std::time::Duration, present: std::time::Duration, sound: std::time::Duration) {
+        self.hash += hash;
+        self.present += present;
+        self.sound += sound;
+        self.count += 1;
+        self.since = std::time::Instant::now();
+        if n % 600 == 0 {
+            let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0 / self.count as f64;
+            crate::log!(
+                "perfil: retrazado {n}: juego {:.2} ms (peor {:.2}; dibujar la tabla {:.2}), huellas {:.2}, presentar {:.2},                  sonido {:.2}",
+                ms(self.game),
+                self.worst_game.as_secs_f64() * 1000.0,
+                ms(self.raster),
+                ms(self.hash),
+                ms(self.present),
+                ms(self.sound)
+            );
+            *self = Profile::new();
+        }
+    }
+
+    fn new() -> Profile {
+        Profile {
+            since: std::time::Instant::now(),
+            game: Default::default(),
+            hash: Default::default(),
+            present: Default::default(),
+            sound: Default::default(),
+            worst_game: Default::default(),
+            raster: Default::default(),
+            count: 0,
+        }
+    }
+}
+
+fn profile() -> Option<&'static mut Profile> {
+    static mut P: Option<Profile> = None;
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("MOH_PROFILE").is_some()) {
+        return None;
+    }
+    unsafe { Some((*std::ptr::addr_of_mut!(P)).get_or_insert_with(Profile::new)) }
 }
 
 /// `VSync(-1)`: en la consola, el retrazado llegaba por su cuenta mientras el juego miraba el contador dando vueltas

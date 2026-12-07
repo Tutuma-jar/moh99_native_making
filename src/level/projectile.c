@@ -58,7 +58,7 @@ void Player_AddAmmo(Obj *obj, s32 slot, s32 count) {
         ctl->ammo[slot] = m < ctl->ammoMax[slot] ? m : ctl->ammoMax[slot];
     }
     Player_UpdateAmmoText(obj);
-    i = (s8) g_SlotWeapons[slot];
+    i = (s8) SLOTS(ctl)[slot];
     weapons = g_Weapons;
     w = &weapons[i];
     /* El sonido de recarga del arma de esa ranura, de su banco o del de su modelo. */
@@ -1012,7 +1012,7 @@ Obj *Projectile_Create(Obj *shooter, s32 type, s32 modelHash, s32 speed, s32 rea
         /* Las armas del jugador con WEAPON_PULL_BACK retroceden el proyectil tres cuartos de la distancia de la boca
            al cuerpo, para que no empiece al otro lado de una pared cercana. */
         if (obj2->flags & OBJ_PLAYER) {
-            if (g_Weapons[g_SlotWeapons[((PlayerCtl *) obj2->ctl)->slot]].flags & WEAPON_PULL_BACK) {
+            if (g_Weapons[SLOTS((PlayerCtl *) obj2->ctl)[((PlayerCtl *) obj2->ctl)->slot]].flags & WEAPON_PULL_BACK) {
                 SVECTOR n;
                 SVECTOR d;
                 s32 dist;
@@ -1122,7 +1122,7 @@ Obj *Projectile_Create(Obj *shooter, s32 type, s32 modelHash, s32 speed, s32 rea
         Obj_UpdateBounds(other);
         /* Las armas con WEAPON_PULL_BACK retroceden el proyectil tres cuartos de la distancia de la boca al cuerpo. */
         if (obj2->flags & OBJ_PLAYER) {
-            if (g_Weapons[g_SlotWeapons[((PlayerCtl *) obj2->ctl)->slot]].flags & WEAPON_PULL_BACK) {
+            if (g_Weapons[SLOTS((PlayerCtl *) obj2->ctl)[((PlayerCtl *) obj2->ctl)->slot]].flags & WEAPON_PULL_BACK) {
                 SVECTOR n;
                 SVECTOR d;
                 s32 dist;
@@ -1449,6 +1449,10 @@ void Projectile_DrawSmoke(Obj *obj, DrawCtx *ctx) {
     }
 }
 
+#if defined(PORT) && defined(LEVEL2P)
+void Port_WsetHud(PlayerCtl *ctl);
+#endif
+
 /* Coordenadas de textura del icono del arma del HUD, según la ranura. */
 void Player_SetHudIcon(Obj *obj) {
     PlayerCtl *ctl = obj->ctl;
@@ -1479,6 +1483,11 @@ void Player_SetHudIcon(Obj *obj) {
         setUV4(&ctl->hudIcon[1], 0x80, 0xA0, 0xA0, 0xA0, 0x80, 0xB4, 0xA0, 0xB4);
         break;
     }
+#if defined(PORT) && defined(LEVEL2P)
+    if (g_PortTwoSets && ctl->pad != 0) {
+        Port_WsetHud(ctl);
+    }
+#endif
     Player_UpdateAmmoText(obj);
 }
 
@@ -1517,7 +1526,7 @@ void Player_UpdateAmmoText(Obj *obj) {
     s32 clip = ctl->clip[k];
     s32 ammo = ctl->ammo[k];
 
-    if ((s8) g_SlotWeapons[k] == WPN_SALUTE) {
+    if ((s8) SLOTS(ctl)[k] == WPN_SALUTE) {
         *(s32 *) ctl->clipText = 0;
         *(s32 *) ctl->ammoText = 0;
     } else {

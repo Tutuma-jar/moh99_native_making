@@ -183,8 +183,8 @@ fn start_watchdog() {
         loop {
             std::thread::sleep(std::time::Duration::from_millis(500));
             let now = crate::psx::sys::vsync_count();
-            // Esperar al otro PC en red no es un cuelgue.
-            if now != last || crate::net::waiting() {
+            // Esperar al otro PC en red, o en la sala, no es un cuelgue.
+            if now != last || crate::net::waiting() || crate::lobby::open() {
                 last = now;
                 since = std::time::Instant::now();
                 reported = false;

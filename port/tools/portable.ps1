@@ -70,8 +70,15 @@ Abre «Medal of Honor.exe»: es el lanzador. Elige cómo jugar y pulsa Jugar.
 - Crear partida en red: eres el jugador 1. Dale al otro la IP que enseña el lanzador y el puerto (7777).
   Por Internet, el otro usa tu IP pública y tienes que abrir el puerto, en TCP y UDP, en tu router.
   Si Windows pregunta si dejas pasar al juego por el cortafuegos, di que sí.
-  Cuando el otro se haya unido, se abre el juego: entra en MULTIPLAYER.
+  Mientras esperas, el juego enseña tu IP. Cuando el otro se une, los dos pasáis a la sala de espera.
 - Unirse a una partida en red: pon la IP y el puerto del que la ha creado.
+
+La sala de espera (en red), en dos pantallas:
+1. Uniformes, con las IP de los dos: cada uno elige su uniforme y su juego de armas (cada jugador lleva el suyo).
+   Arriba y abajo eligen qué cambiar, izquierda y derecha lo cambian, y X o Start (Z o Intro) dice que estás listo.
+2. Con los dos listos, el mapa: cada uno vota uno con las flechas y X (círculo quita el voto); el que crea la partida
+   elige también el límite, debajo de los mapas. Si los votos no coinciden, sale uno de los dos a suertes.
+Al acabar la partida se vuelve a la sala. En red, cada uno ve su vista a pantalla completa.
 
 Para jugar en red, los dos tenéis que tener esta misma carpeta (el mismo juego y el mismo disco).
 

@@ -2,13 +2,15 @@
 //! con las variables de entorno de port/README.md. Recuerda lo elegido en `lanzador.ini`, junto a él.
 //!
 //! - En un PC: uno o dos jugadores (el segundo con su mando o sus teclas).
-//! - Crear partida en red (`MOH_HOST`): este PC es el jugador 1 y espera en un puerto; el lanzador enseña su IP.
+//! - Crear partida en red (`MOH_HOST`, con `MOH_LOBBY=1`): este PC es el jugador 1 y espera en un puerto; el lanzador
+//!   enseña su IP. Al unirse el otro, los dos pasan a la sala de espera (port/crates/moh/src/lobby.rs) y cada uno ve su
+//!   vista a pantalla completa.
 //! - Unirse (`MOH_JOIN`): la IP y el puerto del que ha creado la partida.
 //!
 //! `--jugar` arranca enseguida con lo guardado (para un acceso directo).
 //!
-//! Mientras `moh.exe` espera al otro jugador no tiene ventana, así que el lanzador sigue abierto y enseña lo último que
-//! `moh.log` dice de la red; al cerrarse el juego, dice por qué.
+//! Mientras el juego está abierto, el lanzador enseña lo último que `moh.log` dice de la red; al cerrarse el juego, dice
+//! por qué.
 #![windows_subsystem = "windows"]
 
 use eframe::egui;
@@ -47,7 +49,7 @@ impl Default for Settings {
             host_port: "7777".into(),
             join_ip: String::new(),
             join_port: "7777".into(),
-            delay: 4,
+            delay: 0,
             mouse: false,
             sens: 1.0,
             invert: false,
@@ -63,9 +65,13 @@ impl Default for Settings {
 impl Settings {
     fn load(path: &Path) -> Settings {
         let mut s = Settings::default();
-        let Ok(text) = std::fs::read_to_string(path) else { return s };
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return s;
+        };
         for line in text.lines() {
-            let Some((k, v)) = line.split_once('=') else { continue };
+            let Some((k, v)) = line.split_once('=') else {
+                continue;
+            };
             let (k, v) = (k.trim(), v.trim());
             let b = v == "1";
             match k {
@@ -79,7 +85,8 @@ impl Settings {
                 "puerto" => s.host_port = v.into(),
                 "ip" => s.join_ip = v.into(),
                 "puerto_otro" => s.join_port = v.into(),
-                "retardo" => s.delay = v.parse().unwrap_or(4),
+                // «retardo» (de antes, siempre fijo) ya no se lee: ahora por defecto es automático.
+                "retardo_red" => s.delay = v.parse().unwrap_or(0),
                 "raton" => s.mouse = b,
                 "sensibilidad" => s.sens = v.parse().unwrap_or(1.0),
                 "invertir" => s.invert = b,
@@ -102,7 +109,7 @@ impl Settings {
         };
         let b = |x: bool| if x { "1" } else { "0" };
         let text = format!(
-            "modo={mode}\npuerto={}\nip={}\npuerto_otro={}\nretardo={}\nraton={}\nsensibilidad={}\ninvertir={}\n\
+            "modo={mode}\npuerto={}\nip={}\npuerto_otro={}\nretardo_red={}\nraton={}\nsensibilidad={}\ninvertir={}\n\
              panoramico={}\nperspectiva={}\nescala={}\nsoftware={}\ndisco={}\n",
             self.host_port,
             self.join_ip,
@@ -189,7 +196,9 @@ impl App {
         match s.mode {
             Mode::Local => {}
             Mode::Host => {
-                cmd.env("MOH_HOST", s.host_port.trim()).env("MOH_NET_DELAY", s.delay.to_string());
+                // La sala de espera: la partida se elige allí y se vuelve a ella al acabar.
+                // Retardo 0: automático (el juego mide la red al empezar).
+                cmd.env("MOH_HOST", s.host_port.trim()).env("MOH_NET_DELAY", s.delay.to_string()).env("MOH_LOBBY", "1");
             }
             Mode::Join => {
                 let ip = s.join_ip.trim();
@@ -243,7 +252,9 @@ impl App {
 
     /// Mira si el juego sigue en marcha y qué dice de la red.
     fn poll(&mut self) {
-        let Some(child) = self.child.as_mut() else { return };
+        let Some(child) = self.child.as_mut() else {
+            return;
+        };
         match child.try_wait() {
             Ok(None) => {
                 if self.s.mode != Mode::Local {
@@ -316,18 +327,33 @@ impl eframe::App for App {
                                 });
                                 ui.end_row();
                                 ui.label("Retardo de los mandos:");
-                                ui.add(egui::Slider::new(&mut self.s.delay, 2..=12).suffix(" retrazados"));
+                                ui.horizontal(|ui| {
+                                    let mut auto = self.s.delay == 0;
+                                    if ui.checkbox(&mut auto, "Automático").changed() {
+                                        self.s.delay = if auto { 0 } else { 6 };
+                                    }
+                                    if !auto {
+                                        ui.add(egui::Slider::new(&mut self.s.delay, 2..=20).suffix(" retrazados"));
+                                    }
+                                });
                                 ui.end_row();
                             });
-                            ui.label(format!(
-                                "≈ {} ms. Súbelo si el juego se para a esperar al otro (más distancia, más retardo).",
-                                self.s.delay * 1000 / 60
-                            ));
+                            ui.label(if self.s.delay == 0 {
+                                "El juego mide la red al empezar y pone el retardo que hace falta para no tener que                                  pararse a esperar al otro."
+                                    .to_string()
+                            } else {
+                                format!(
+                                    "≈ {} ms. Súbelo si el juego se para a esperar al otro (más distancia, más retardo).",
+                                    self.s.delay * 1000 / 60
+                                )
+                            });
                             ui.label(
                                 "Por Internet: el otro usa tu IP pública, y tienes que abrir el puerto (TCP y UDP) \
                                  en tu router. Windows puede preguntar si dejas pasar al juego por el cortafuegos: sí.",
                             );
-                            ui.label("Tú eliges en los menús: entra en MULTIPLAYER cuando el otro se haya unido.");
+                            ui.label(
+                                "Cuando el otro se una, los dos pasáis a la sala de espera: cada uno elige su uniforme y sus armas (↑↓ elige, ←→ cambia, X o Start, que son Z o Intro: listo) y luego vota el mapa; tú eliges también el límite.",
+                            );
                         }
                         Mode::Join => {
                             egui::Grid::new("join").num_columns(2).show(ui, |ui| {
@@ -344,6 +370,7 @@ impl eframe::App for App {
                             });
                             ui.label("Los dos necesitáis esta misma carpeta (el mismo juego y el mismo disco).");
                             ui.label("El panorámico y el retardo los elige el que crea la partida.");
+                            ui.label("En la sala eliges tu uniforme y tus armas (X o Start, que son Z o Intro: listo) y votas el mapa.");
                         }
                     }
                 });
@@ -439,7 +466,9 @@ fn main() -> eframe::Result {
         app.launch();
     }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([520.0, 620.0]).with_title("Medal of Honor — lanzador"),
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([520.0, 620.0])
+            .with_title("Medal of Honor — lanzador"),
         ..Default::default()
     };
     eframe::run_native("Medal of Honor — lanzador", options, Box::new(|_cc| Ok(Box::new(app))))

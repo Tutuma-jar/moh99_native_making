@@ -6,6 +6,7 @@
 //! `overlay`). Con el tiempo, cada subsistema del juego pasará también a Rust (port/replaced.txt).
 #![allow(non_snake_case, non_upper_case_globals, clippy::missing_safety_doc)]
 
+mod assets;
 mod audio;
 mod clock;
 mod crash;
@@ -14,11 +15,13 @@ mod game;
 mod gamepad;
 mod gfx;
 mod graft;
+mod lobby;
 mod mouse;
 mod net;
 mod overlay;
 mod psx;
 mod replay;
+mod sfx;
 mod sony;
 mod video;
 
@@ -43,6 +46,7 @@ pub extern "C" fn moh_engine_main() {
     video::init();
     sony::init();
     audio::init();
+    net::wait_peer();
     net::start();
     unsafe { run_game() };
 }

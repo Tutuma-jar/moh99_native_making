@@ -780,10 +780,36 @@ typedef struct TraceHit {
 #define RCntCNT2 0xF2000002
 #define RCntCNT3 0xF2000003
 
+/* Una medida de la vista de LEVEL2P: `full` con la pantalla propia del puerto nativo (vistas de 240 líneas, como las
+   de LEVEL), `half` en el original (de 120). */
+#ifdef PORT
+#define VIEW_H2(full, half) (port_fullview() ? (full) : (half))
+#else
+#define VIEW_H2(full, half) (half)
+#endif
+
+/* Las ranuras de arma del jugador de un PlayerCtl: en LEVEL2P, con un juego de armas por jugador (puerto nativo,
+   src/level/port_wset.h), las del jugador 2 son otras; en el original, g_SlotWeapons y g_SlotCount para los dos. */
+#if defined(PORT) && defined(LEVEL2P)
+extern u8 g_PortSlotWeapons2[];
+extern s32 g_PortSlotCount2;
+extern s32 g_PortTwoSets;
+#define SLOTS(c) ((g_PortTwoSets && (c)->pad != 0) ? g_PortSlotWeapons2 : g_SlotWeapons)
+#define NSLOTS(c) ((g_PortTwoSets && (c)->pad != 0) ? g_PortSlotCount2 : g_SlotCount)
+#else
+#define SLOTS(c) g_SlotWeapons
+#define NSLOTS(c) g_SlotCount
+#endif
+
 /* Dato imposible y fallo sin remedio: paran en el depurador */
 #ifdef PORT
 /* Panorámico del puerto nativo: 1 si está puesto (port/crates/moh/src/gfx.rs). */
 s32 port_widescreen(void);
+/* Pantalla propia en LEVEL2P (en red, o MOH_FULLVIEW=1): cada vista se dibuja a pantalla completa, 512 × 240, la del
+   jugador 1 en (0, 0) y la del 2 en (0, 240), y el motor enseña solo una (port/crates/moh/src/gfx.rs). */
+s32 port_fullview(void);
+void port_fullview_shown(void);
+s32 port_fullview_player(void);
 void port_assert_fail(const char *file, s32 line);
 #define ASSERT_FAIL() port_assert_fail(__FILE__, __LINE__)
 #define FATAL_STOP() port_assert_fail(__FILE__, __LINE__)

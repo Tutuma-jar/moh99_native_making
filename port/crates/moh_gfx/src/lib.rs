@@ -550,11 +550,12 @@ impl Gfx {
         let s = self.scale as f32;
         let textured = m.textured != 0;
         // Panorámico: lo 2D, a 3/4 del ancho alrededor del centro del área de dibujo (la ventana lo estira 4/3), salvo
-        // los rellenos lisos de todo el ancho (fundidos, destellos), que tienen que seguir cubriéndolo.
+        // lo que va de borde a borde y es un relleno liso o semitransparente (destellos, y los fundidos, que son de un
+        // trozo de textura: ScreenFade_Create, src/level/fade.c), que tiene que seguir cubriéndolo todo.
         let squeezed;
         let vs = if m.hud != 0 && !vs.is_empty() {
             let (lo, hi) = vs.iter().fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v.x), hi.max(v.x)));
-            let full = !textured && lo <= m.area[0] as f32 && hi >= m.area[2] as f32;
+            let full = (!textured || m.semi >= 0) && lo <= m.area[0] as f32 && hi >= m.area[2] as f32;
             if full {
                 vs
             } else {

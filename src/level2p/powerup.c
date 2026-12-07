@@ -139,6 +139,60 @@ s32 Powerup_OnTouchHealth(Obj *obj, Obj *other) {
     return 1;
 }
 
+#ifdef PORT
+/* Ranura del jugador con el arma w, o -1. */
+static s32 Port_SlotOf(PlayerCtl *ctl, s32 w) {
+    s32 i;
+
+    for (i = 0; i < NSLOTS(ctl); i++) {
+        if (SLOTS(ctl)[i] == w) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* El potenciador de intercambio con un juego de armas por jugador: como el original, ranura a ranura, pero solo entre
+   las del mismo arma. */
+static void Port_SwapAmmo(PlayerCtl *ctl, PlayerCtl *oc) {
+    s32 i;
+
+    for (i = 0; i < NSLOTS(ctl); i++) {
+        s32 j = Port_SlotOf(oc, SLOTS(ctl)[i]);
+        s16 t;
+
+        if (j < 0) {
+            continue;
+        }
+        t = ctl->clip[i];
+        if (ctl->clip[i] < oc->clip[j]) {
+            ctl->clip[i] = oc->clip[j];
+            oc->clip[j] = t;
+        }
+        t = ctl->ammo[i];
+        if (ctl->ammo[i] < oc->ammo[j]) {
+            ctl->ammo[i] = oc->ammo[j];
+            oc->ammo[j] = t;
+        }
+    }
+}
+
+/* Lo que se suelta al morir, con un juego de armas por jugador: `slots` lleva el arma (Player_DropPowerup), que va a la
+   ranura de quien lo recoge que la tenga; si no la tiene, se pierde. Las entradas vacías hacen lo del original. */
+static void Port_DropAmmo(Obj *other, DropCtl *pickup, s32 i) {
+    s32 j;
+
+    if (pickup->ammo[i] == 0) {
+        Player_AddAmmo(other, pickup->slots[i], 0);
+        return;
+    }
+    j = Port_SlotOf(other->ctl, pickup->slots[i]);
+    if (j >= 0) {
+        Player_AddAmmo(other, j, pickup->ammo[i]);
+    }
+}
+#endif
+
 /* Da la munición de su clase a la ranura de la partida que tiene esa arma, la lleve o no el jugador (Player_AddAmmo:
    sin ella, la cantidad tal cual). Sin ranura con esa arma, error fatal (2, 8), que no llega a darse: Powerup_InitAmmo
    no crea el recogible. */
@@ -150,13 +204,19 @@ s32 Powerup_OnTouchAmmo(Obj *obj, Obj *other) {
         return 0;
     }
     ctl = obj->ctl;
-    for (i = 0; i < g_SlotCount; i++) {
-        if (g_SlotWeapons[i] == (s8) ctl->u.ammo.weapon) {
+    for (i = 0; i < NSLOTS((PlayerCtl *) other->ctl); i++) {
+        if (SLOTS((PlayerCtl *) other->ctl)[i] == (s8) ctl->u.ammo.weapon) {
             Player_AddAmmo(other, i, ctl->u.ammo.count);
             break;
         }
     }
-    if (i >= g_SlotCount) {
+    if (i >= NSLOTS((PlayerCtl *) other->ctl)) {
+#ifdef PORT
+        /* Con un juego de armas por jugador, la munición de un arma que no lleva se queda para el otro. */
+        if (g_PortTwoSets) {
+            return 0;
+        }
+#endif
         Fatal_ShowCode(2, 8);
     }
     Powerup_Announce(obj, other, ctl, 0);
@@ -187,6 +247,12 @@ s32 Powerup_OnTouchDrop(Obj *obj, Obj *other) {
         return 0;
     }
     for (i = 0; i < 4; i++) {
+#ifdef PORT
+        if (g_PortTwoSets) {
+            Port_DropAmmo(other, pickup, i);
+            continue;
+        }
+#endif
         Player_AddAmmo(other, pickup->slots[i], pickup->ammo[i]);
     }
     Powerup_Announce(obj, obj3, (PickupCtl *) pickup, 0);
@@ -348,6 +414,12 @@ s32 Powerup_OnTouchSwapAmmo(Obj *obj, Obj *player) {
     i = 0;
     ctl = me->ctl;
     oc = other->ctl;
+#ifdef PORT
+    if (g_PortTwoSets) {
+        Port_SwapAmmo(ctl, oc);
+        i = g_SlotCount;
+    }
+#endif
     for (; i < g_SlotCount; i++) {
         s16 t = ctl->clip[i];
 
@@ -522,6 +594,15 @@ void Powerup_InitAmmo(s32 unused, PickupCtl *pickup) {
             return;
         }
     }
+#ifdef PORT
+    for (i = 0; g_PortTwoSets && i < g_PortSlotCount2; i++) {
+        if (g_PortSlotWeapons2[i] == param) {
+            pickup->u.ammo.weapon = kind->param;
+            pickup->u.ammo.count = kind->ammo;
+            return;
+        }
+    }
+#endif
     pickup->life = 0;
     pickup->respawn = -1;
 }
@@ -642,6 +723,14 @@ void Powerup_InitWeaponAmmo(s32 unused, PickupCtl *pickup) {
             return;
         }
     }
+#ifdef PORT
+    for (i = 0; g_PortTwoSets && i < g_PortSlotCount2; i++) {
+        if (g_PortSlotWeapons2[i] == param) {
+            g_Weapons[(s8) param].ammo = kind->ammo;
+            return;
+        }
+    }
+#endif
 }
 
 INCLUDE_RODATA("asm/level2p/nonmatchings/powerup", s_WaitingForOpponent);
@@ -754,10 +843,16 @@ s32 Player_DropPowerup(Obj *obj) {
         u16 i;
         DropCtl *qc = pickup->ctl;
 
-        for (i = 0; i < ((u16) g_SlotCount); i++) {
+        for (i = 0; i < ((u16) NSLOTS(ctl)); i++) {
             if (ctl->ammo[i] + ctl->clip[i] > 0) {
                 qc->ammo[i] = ctl->ammo[i] + ctl->clip[i];
                 qc->slots[i] = i;
+#ifdef PORT
+                /* Con un juego de armas por jugador, el arma en vez de la ranura (Port_DropAmmo). */
+                if (g_PortTwoSets) {
+                    qc->slots[i] = SLOTS(ctl)[i];
+                }
+#endif
             } else {
                 qc->ammo[i] = 0;
                 qc->slots[i] = 0;

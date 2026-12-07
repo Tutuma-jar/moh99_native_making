@@ -161,6 +161,13 @@ Obj *Scene_Create(void) {
         /* Primitivas de los dos búferes y los archivos de los compartimentos (TSP), numerados seguidos desde 1 y
            dados de alta tantos como diga la escena (FileList_Add reintenta sin fin si uno no está en el CD; solo se
            pasa al número siguiente si falla su malloc); los que se cargan al empezar se apuntan aparte. */
+#ifdef PORT
+        /* Pantalla propia en LEVEL2P (src/level2p/display.c): cada vista de pantalla completa enseña el doble de
+           escena; sin sitio, Render_ se salta los modelos. La escena se lee del CD en cada LoadScene. */
+        if (port_fullview()) {
+            g_pScene->primPoolSize *= 2;
+        }
+#endif
         g_PrimPool = malloc(g_pScene->primPoolSize * 2);
         g_NumCompartmentFiles = g_pScene->numFiles;
         g_NumCompartments = g_pScene->numStreamed;

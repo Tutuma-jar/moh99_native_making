@@ -61,6 +61,8 @@ const PRIME: usize = RATE as usize / 20;
 const MAX_QUEUED: usize = RATE as usize * 3 / 20;
 
 static mut OUT: Option<Out> = None;
+/// La última muestra entregada (izquierda, derecha), para apagar el sonido suave (`fade_out`).
+static mut LAST: (i16, i16) = (0, 0);
 
 /// Con MOH_PCM=ruta, la mezcla también se escribe ahí (PCM crudo, 44 100 Hz, estéreo, 16 bits), para las pruebas.
 static mut DUMP: Option<std::fs::File> = None;
@@ -146,6 +148,9 @@ pub fn submit(samples: &[i16]) {
         let bytes = unsafe { std::slice::from_raw_parts(samples.as_ptr() as *const u8, samples.len() * 2) };
         let _ = f.write_all(bytes);
     }
+    if samples.len() >= 2 {
+        unsafe { LAST = (samples[samples.len() - 2], samples[samples.len() - 1]) };
+    }
     let Some(out) = (unsafe { (*std::ptr::addr_of_mut!(OUT)).as_mut() }) else {
         return;
     };
@@ -160,3 +165,23 @@ pub fn submit(samples: &[i16]) {
     out.write(samples);
 }
 
+/// El juego se ha parado (esperando al otro PC en red): tras lo que queda en cola, el sonido baja a cero en 5 ms en vez
+/// de cortarse de golpe, que suena a chasquido.
+pub fn fade_out() {
+    let (l, r) = unsafe { LAST };
+    if (l, r) == (0, 0) {
+        return;
+    }
+    let n = RATE as usize / 200;
+    let mut ramp = Vec::with_capacity(n * 2);
+    for i in 0..n {
+        let k = (n - 1 - i) as i32;
+        ramp.push((l as i32 * k / n as i32) as i16);
+        ramp.push((r as i32 * k / n as i32) as i16);
+    }
+    if let Some(out) = unsafe { (*std::ptr::addr_of_mut!(OUT)).as_mut() } {
+        out.reclaim();
+        out.write(&ramp);
+    }
+    unsafe { LAST = (0, 0) };
+}
