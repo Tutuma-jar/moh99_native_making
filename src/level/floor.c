@@ -231,7 +231,11 @@ s32 Zone_FloorAt(VECTOR *pos, s32 *outCell, SVECTOR *out) {
 
     sv.vx = pos->vx >> 16;
     sv.vy = pos->vy >> 16;
+#ifndef PORT
+    /* Nadie lo lee. En el PC no se guarda: es una dirección de la pila (el VECTOR de quien llama), y con ella la memoria
+       del juego dependería de dónde está la pila (el bucle por pasos de step.rs la mueve; los savestates no la copian). */
     g_pFloorPos = pos;
+#endif
     sv.vz = pos->vz >> 16;
     r = Zone_FindFloor(&sv, outCell, &g_FloorAtTri);
     if (out != NULL && r != -0x7FFF) {

@@ -142,7 +142,16 @@ void ShutdownSystem(void) {
 }
 
 /* Un fotograma del nivel: flujos del CD, mandos, objetos, dibujo y pausa. */
+#ifdef PORT
+void DrawFrame_Head(void);
+void DrawFrame_Tail(void);
+
+/* En el PC, MainLoop se parte como DrawFrame (display.c): MainLoop_Head hasta los VSync del fotograma y MainLoop_Tail
+   desde ahí. */
+void MainLoop_Head(void) {
+#else
 void MainLoop(void) {
+#endif
     s32 drawn;
 
     g_FrameCount += 1;
@@ -240,10 +249,27 @@ void MainLoop(void) {
             Match_ShowResults();
         }
     }
+#ifdef PORT
+    DrawFrame_Head();
+}
+
+void MainLoop_Tail(void) {
+    DrawFrame_Tail();
+    Sound_Update();
+    FrameEnd_Stub();
+}
+
+void MainLoop(void) {
+    MainLoop_Head();
+    Frame_Sync();
+    MainLoop_Tail();
+}
+#else
     DrawFrame();
     Sound_Update();
     FrameEnd_Stub();
 }
+#endif
 
 /* Pone a cero las estadísticas del nivel y las bajas por arma. */
 void ResetLevelStats(void) {
@@ -891,8 +917,23 @@ resume:
     return 0;
 }
 
+#ifdef PORT
+#include "port_step.h"
+#endif
+
 /* Bucle del nivel, carga, vida nueva, MainLoop o pausa cada fotograma, hasta salir. */
 void Level_Run(void) {
+#ifdef PORT
+    /* En el PC el bucle lo lleva el motor (port_step.h); con MOH_STEP=0, el de siempre (para comparar los dos). */
+    if (port_step_enabled()) {
+        if (LevelRun_Check(0x1E) != 0) {
+            port_level_loop(Level2P_Step, __builtin_frame_address(0));
+        } else {
+            LevelNoRun_Stub();
+        }
+        return;
+    }
+#endif
     if (LevelRun_Check(0x1E) != 0) {
         /* Los mismos tres bucles que en LEVEL (nivel, carga y vidas), sin barra de carga y con el anuncio del
            comienzo de la partida tras cargar. */

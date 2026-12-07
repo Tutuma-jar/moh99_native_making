@@ -219,7 +219,11 @@ los datos de la unidad se quedan en C (Rust los usa como `extern`), para que la 
 - `MOH_SCREENSHOT=200,400` guarda la pantalla en esos fotogramas, `MOH_EXIT=401` cierra en ese fotograma y
   `MOH_INPUT=300:right,340:cross+start/10` pulsa botones (en el fotograma 300, durante 4 fotogramas o los que diga
   `/n`; con un 2 delante, `2cross`, los del mando del puerto 2, que queda conectado). Juntos sirven para recorrer los
-  menús sin manos. `MOH_PAD2=1` conecta el mando del puerto 2 desde el principio.
+  menús sin manos. `MOH_PAD2=1` conecta el mando del puerto 2 desde el principio. `MOH_HIDDEN=1` esconde la ventana nada
+  más abrirla y devuelve el foco a la que lo tenía, para que las pruebas sin manos no se pongan delante (el juego corre
+  igual y las capturas salen igual).
+- `MOH_STEP=0`: en LEVEL2P, el bucle de siempre (los retrazados dentro de `Frame_Sync`) en vez del que lleva el motor
+  (abajo). Sirve para comparar los dos con una grabación.
 - `MOH_DEBUG=spawn@1200,tp@1260,aim@1290,win@1500` hace cosas en esos retrazados con LEVEL o LEVEL2P cargado: matar al
   jugador (`kill`), ganar el nivel con los objetivos cumplidos (`win`), invencible (`god`), crear los enemigos más
   cercanos (`spawn`), llevar al jugador junto a uno (`tp`) y apuntarle (`aim`), y apuntar en `moh.log` los enemigos
@@ -349,8 +353,18 @@ port/tools/verify_matching.sh [ruta del clon]   # copia include/ y src/ de este 
   otro, `clock::forgive` perdona ese rato al reloj real: si no, correría para recuperarlo y volvería a ir por delante.
 - La pila del juego empieza siempre en la misma dirección (64 KB por debajo de la base de la del hilo; `run_game` en
   `lib.rs`), no donde acaben los marcos del motor: el C guarda a veces direcciones de la pila en su memoria
-  (`Zone_FloorAt` deja en `g_pFloorPos` el `VECTOR` de quien la llama), y si la pila se moviera con cada cambio en Rust,
-  la huella también.
+  (`Zone_FloorAt` dejaba en `g_pFloorPos` el `VECTOR` de quien la llama; nadie lo lee y en el PC ya no se guarda, pero
+  quedan direcciones de la pila de paso en el scratchpad), y si la pila se moviera con cada cambio en Rust, la huella
+  también.
+- **El motor lleva el bucle** de LEVEL2P (`src/step.rs`, fase 7): bajo `PORT`, `Level_Run` le pasa al motor
+  `Level2P_Step` (`src/level2p/port_step.h`), que avanza el juego hasta el siguiente retrazado y vuelve; el motor lo
+  hace (`sys::tick`) y la vuelve a llamar. Los cuatro bucles anidados de `Level_Run` son una fase, y el fotograma se
+  parte donde `Frame_Sync` esperaba los retrazados: `MainLoop_Head` (con `DrawFrame_Head`), `Frame_SyncStep` (que,
+  donde a `VSync(-1)` le llegaría el retrazado, devuelve 1: `port_vsync_poll`) y `MainLoop_Tail` (con
+  `DrawFrame_Tail`). Hace lo mismo y en el mismo orden que el bucle de siempre. La fase y la etapa viven en el motor
+  (`port_step_state`), no en la memoria del juego. Cargar, una vida nueva y salir siguen siendo llamadas de una vez,
+  con sus `VSync(0)` dentro. Cada paso corre con la pila 64 KB por debajo del marco de `Level_Run`, sin depender de
+  los marcos del motor que quedan en medio.
 - `src/crash.rs`: el informe de caídas y el vigilante de cuelgues (arriba).
 - `src/sony.rs`: los mandos de Sony, que Windows no da por XInput: un hilo los busca y otro por mando lee sus
   informes HID.
@@ -363,8 +377,13 @@ port/tools/verify_matching.sh [ruta del clon]   # copia include/ y src/ de este 
 
 ## Estado
 
-Siguiente: fase 7 (cimientos para jugar en el navegador y con más jugadores), planificada en
-[docs/fase7.md](docs/fase7.md), sin empezar.
+Fase 7 (cimientos para jugar en el navegador y con más jugadores), planificada en [docs/fase7.md](docs/fase7.md),
+empezada. Paso 1 hecho: el motor lleva el bucle de LEVEL2P (arriba). Comprobado con una grabación de 2 599 retrazados
+(los dos jugadores andando y disparando, una muerte, la pausa): hecha con el bucle de siempre (`MOH_STEP=0`) y
+repetida con el nuevo, y al revés, la memoria es la misma salvo, en 84 retrazados sueltos, unas direcciones de la pila
+que quedan en el scratchpad (la pila de cada paso está 64 KB más abajo); con el nuevo, grabar y repetir da todas las
+huellas iguales. En red, dos procesos con 30 ms de retardo y un 5 % de pérdidas: grabaciones iguales byte a byte, sin
+desincronizarse. Una partida de 2 minutos acaba, enseña los resultados y vuelve a empezar la siguiente.
 
 Fase 6 (jugar en red desde la pantalla partida) cerrada. Hecho: la pantalla partida se graba y se repite igual
 (2 399 retrazados de LEVEL2P desde la shell, con los dos jugadores andando, girando y disparando; grabada en tiempo

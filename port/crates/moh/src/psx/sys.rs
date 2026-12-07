@@ -18,7 +18,8 @@ static mut POLLS: u32 = 0;
 /// Las que hacen falta para que llegue el retrazado (ver `poll`).
 const POLLS_PER_VSYNC: u32 = 5;
 
-fn tick() {
+/// Un retrazado: lo que en la consola hacía la interrupción (y aquí además presentar, el sonido, las huellas y la red).
+pub fn tick() {
     unsafe {
         let mut prof = profile();
         let t0 = prof.as_mut().map(|p| p.mark());
@@ -130,6 +131,22 @@ fn poll() {
             tick();
         }
     }
+}
+
+/// Cuando el motor lleva el bucle (step.rs): una mirada al contador como `VSync(-1)`, pero si con ella llega el
+/// retrazado, no lo hace: devuelve 1 y el juego vuelve al motor, que lo hace (`tick`) y le devuelve el control.
+#[no_mangle]
+pub extern "C" fn port_vsync_poll() -> i32 {
+    unsafe {
+        POLLS += 1;
+        (POLLS >= POLLS_PER_VSYNC) as i32
+    }
+}
+
+/// La cuenta de retrazados, sin mirarla (sin contar como una mirada de `VSync(-1)`).
+#[no_mangle]
+pub extern "C" fn port_vsync_count() -> i32 {
+    TICKS.load(Ordering::Relaxed) as i32
 }
 
 /// VSync(0): espera un retrazado. VSync(n > 1): espera n. VSync(-1): cuenta de retrazados (LEVEL la mira en un bucle

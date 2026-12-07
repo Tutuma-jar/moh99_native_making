@@ -23,6 +23,7 @@ mod psx;
 mod replay;
 mod sfx;
 mod sony;
+mod step;
 mod video;
 
 extern "C" {

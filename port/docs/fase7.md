@@ -48,6 +48,11 @@ Lo que impide hoy llegar a eso:
    - `MainLoop`, `DrawFrame` y `Frame_Sync` se parten en la frontera de los ticks: la mitad A llega hasta la vista 1 enviada y vuelve; el motor hace los 2 ticks; la mitad B ejecuta el ocio con un número fijo de pasos y la vista 2.
    - Las transiciones (cargar, vida nueva, fundido de salida, cambio de overlay) se quedan de momento como llamadas «de transición», que pueden bloquear en nativo.
    - Primero se ve si se puede mantener el orden exacto de los efectos para que las huellas de las grabaciones no cambien. Si no se puede, se acepta una nueva línea base determinista: se vuelve a grabar y se compara grabar y repetir y la red.
+   - **Hecho** (2026-12-06). Se ha mantenido el orden exacto: el bucle nuevo y el de siempre (`MOH_STEP=0`) dan la
+     misma memoria con la misma grabación, salvo direcciones de la pila de paso en el scratchpad. La fase y la etapa
+     de `Frame_SyncStep` viven en el motor (`step.rs`, `port_step_state`): los savestates tienen que guardarlas.
+     `g_pFloorPos` ya no se escribe bajo PORT (nadie lo lee). Las grabaciones de antes no se comparan con las de
+     ahora (cambia el C, y con él la memoria).
 2. **Simular sin dibujar.**
    - Hace falta una bandera de «re-simulación» que se salte la construcción de la OT, DrawOTag, la presentación y el sonido.
    - El dibujo escribe estado que la lógica lee (explorado; nada cambiado aún):

@@ -124,7 +124,31 @@ thread_local! {
     static WINDOW: RefCell<Option<State>> = const { RefCell::new(None) };
 }
 
+#[link(name = "user32")]
+extern "system" {
+    fn GetForegroundWindow() -> isize;
+    fn SetForegroundWindow(hwnd: isize) -> i32;
+    fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
+}
+
+/// `MOH_HIDDEN=1`: la ventana se esconde nada más abrirse y el foco vuelve a la que lo tenía (para las pruebas sin
+/// manos, que así no se ponen delante de lo que esté haciendo el usuario). El juego corre igual: las capturas de
+/// MOH_SCREENSHOT salen de la VRAM.
+fn hide_window(w: &Window, prev: isize) {
+    use raw_window_handle::HasWindowHandle;
+    let Ok(h) = w.window_handle() else { return };
+    let raw_window_handle::RawWindowHandle::Win32(h) = h.as_raw() else { return };
+    unsafe {
+        ShowWindow(h.hwnd.get(), 0); // SW_HIDE
+        if prev != 0 {
+            SetForegroundWindow(prev);
+        }
+    }
+}
+
 pub fn init() {
+    let hidden = std::env::var_os("MOH_HIDDEN").is_some_and(|v| v != "0");
+    let prev = if hidden { unsafe { GetForegroundWindow() } } else { 0 };
     let mut w = Window::new(
         "Medal of Honor (puerto nativo)",
         640,
@@ -133,6 +157,9 @@ pub fn init() {
     )
     .expect("no puedo abrir la ventana");
     w.set_target_fps(0);
+    if hidden {
+        hide_window(&w, prev);
+    }
     crate::gfx::init(&w);
     let state = State {
         window: w,

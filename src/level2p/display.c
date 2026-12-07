@@ -159,7 +159,14 @@ void DrawSplitLine(DrawCtx *ctx, s32 view) {
    jugador, Frame_Begin con su cámara, línea de separación, radar, textos (el marcador entre ellos), la pasada de
    objetos (Obj_DrawAll) y el HUD (paneles de la pausa e icono del arma). La vista 1 sale con Frame_Flush; la 2, con
    Frame_DrawView2 cuando la GPU acaba la 1. */
+#ifdef PORT
+/* En el PC, DrawFrame se parte donde Frame_Flush espera a los dos VSync (Frame_Sync): DrawFrame_Head llega hasta ahí
+   y DrawFrame_Tail sigue desde ahí. Así el motor puede llevar el bucle (main_loop.c, Level2P_Step) y hacer los VSync
+   entre las dos mitades, sin que el juego se quede esperando dentro de su pila. */
+void DrawFrame_Head(void) {
+#else
 void DrawFrame(void) {
+#endif
     /* La vista del jugador 2 del fotograma anterior se manda a la GPU en cuanto acaba la del 1 (Frame_DrawView2),
        mientras aquí se prepara el siguiente. */
     if (g_View2Drawn == 0) {
@@ -188,7 +195,23 @@ void DrawFrame(void) {
     Text_Draw(g_DrawCtx.ot, g_DrawCtx.bufIdx, 0);
     Obj_DrawAll(&g_DrawCtx, g_pObjectList);
     Player_DrawHud(g_pPlayerObj, &g_DrawCtx);
+#ifdef PORT
+    /* Frame_Flush → Frame_Wait, hasta Frame_Sync. */
+    if (g_WaitDrawSync != 0) {
+        while (DrawSync(1) != 0) {
+            g_DrawSyncSpins++;
+        }
+    }
+}
+
+void Frame_FlushOT(void);
+
+/* Lo que sigue a Frame_Sync: el resto de Frame_Flush (manda la vista 1) y la vista 2. */
+void DrawFrame_Tail(void) {
+    Frame_FlushOT();
+#else
     Frame_Flush();
+#endif
     g_DrawFrameUnused = 1;
     /* Vista del jugador 2, con la distancia de visión del 1; si la GPU ya está libre, se manda enseguida. */
     ((CameraCtl *) g_pCameraObj2->ctl)->viewDist = ((CameraCtl *) g_pCameraObj->ctl)->viewDist;
@@ -222,10 +245,31 @@ void Frame_Wait(void) {
 
 /* Espera al fotograma anterior y manda a dibujar la mitad de la tabla de ordenación de la vista 1 que se acaba de
    montar (desde su última entrada). */
+#ifdef PORT
+void Frame_FlushOT(void);
+
+void Frame_Flush(void) {
+    Frame_Wait();
+    Frame_FlushOT();
+}
+
+/* DrawFrame entero, de un tirón (con los VSync dentro de Frame_Sync), por si algo lo llama fuera de Level2P_Step. */
+void DrawFrame(void) {
+    DrawFrame_Head();
+    Frame_Sync();
+    DrawFrame_Tail();
+}
+
+/* La segunda mitad de Frame_Flush: manda a dibujar la tabla de la vista 1. */
+void Frame_FlushOT(void) {
+    u32 *ot;
+
+#else
 void Frame_Flush(void) {
     u32 *ot;
 
     Frame_Wait();
+#endif
     if (g_DrawCtx.frame == 0) {
         ot = &g_DrawCtx.ots[1][0x1FF];
     } else {
