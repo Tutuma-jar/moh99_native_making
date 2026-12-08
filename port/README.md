@@ -49,6 +49,13 @@ aunque esté hasta `MOH_DEPTH_SLACK` unidades de SZ (8 por defecto; media entrad
 diferencia, así que se respetan los polígonos que los diseñadores taparon a propósito por el orden (molduras, marcas,
 sangre) y solo se corrige lo que de verdad se cruza. Lo semitransparente lo mira pero no lo escribe. `MOH_DEPTH=0` lo
 quita.
+En las misiones de un jugador, entre dos fotogramas del juego (que va a 30 por segundo) se enseña uno intermedio: el
+motor vuelve a pintar el último con la cámara a medio camino del anterior, cada modelo vértice a vértice entre sus dos
+posiciones (los soldados también se mueven a 60), el arma con la cámara y lo 2D del mundo movido con ella; el marcador
+no cambia. Lo que se ve a medio giro y el juego no dibujó lo pone el escenario del fotograma anterior. Sale de lo que
+proyecta el GTE (de qué es cada vértice lo dice el C con `port_draw_tag`, src/level/port_draw.h) y no cambia nada del
+juego. `MOH_INTERP=0` lo quita («Movimiento a 30 imágenes por segundo» en el lanzador); `MOH_INTERP_LOG=1` apunta en
+el registro cada fotograma guardado y cada intermedio.
 `MOH_SCALE=n` fija la escala (de 1 a 8; «Resolución» en el lanzador), `MOH_SUBPIXEL=0` deja los vértices en píxeles enteros, como en la consola,
 y `MOH_RENDER=soft` pinta la ventana por software, con la imagen de la consola tal cual (también si falta la DLL o no hay
 tarjeta que valga). Las texturas van con corrección de perspectiva (necesita la precisión de subpíxel): la consola las

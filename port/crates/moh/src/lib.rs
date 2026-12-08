@@ -15,6 +15,7 @@ mod game;
 mod gamepad;
 mod gfx;
 mod graft;
+mod interp;
 mod link;
 mod lan;
 mod lobby;

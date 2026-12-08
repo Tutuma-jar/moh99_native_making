@@ -1,5 +1,8 @@
 /* Contexto de dibujo, búferes y sincronización del fotograma. */
 #include "game.h"
+#ifdef PORT
+#include "port_draw.h"
+#endif
 
 s32 InitGeom();
 s32 SetGeomOffset();
@@ -82,12 +85,18 @@ void InitDisplay(DrawCtx *ctx, s32 w, s32 h, s32 proj) {
 /* Monta el fotograma: Frame_Begin con la cámara, cielo, textos, la pasada de objetos (Obj_DrawAll) y el HUD, y lo manda a dibujar (Frame_Flush). */
 void DrawFrame(void) {
     Frame_Begin(g_pCameraObj, 0);
+#ifdef PORT
+    port_draw_tag(PORT_DRAW_SKY, NULL);
+#endif
     if (g_pScene->stars != 0) {
         Sky_DrawStars(&g_DrawCtx);
     }
     if (g_pScene->skyR != 0 || g_pScene->skyB != 0 || g_pScene->skyG != 0) {
         Sky_DrawGradient(&g_DrawCtx);
     }
+#ifdef PORT
+    port_draw_tag(PORT_DRAW_NONE, NULL);
+#endif
     PauseSprites_Link();
     Text_Draw(g_DrawCtx.ot, g_DrawCtx.bufIdx, 0);
     Obj_DrawAll(&g_DrawCtx, g_pObjectList);
@@ -127,6 +136,9 @@ void Frame_Begin(Obj *obj, s32 a) {
 
     SetGeomScreen(g_DrawCtx.projDist = ((PlayerCtl *) g_pPlayerObj->ctl)->zoom);
     g_DrawCtx.cam = ((CameraCtl *) obj->ctl)->xform;
+#ifdef PORT
+    port_draw_camera(&g_DrawCtx.cam.m, g_DrawCtx.projDist);
+#endif
     ctx = &g_DrawCtx;
     ot = ctx->ots[0];
     ctx->ot = ot + ctx->frame * 0x400;

@@ -206,7 +206,7 @@ pub fn init(window: &impl raw_window_handle::HasWindowHandle) {
             present: std::mem::transmute(p[9]),
             capture: std::mem::transmute(p[10]),
         });
-        PX = Box::into_raw(vec![Px { key: 0, gen: 0, seq: 0, x: 0.0, y: 0.0, w: 0.0, odd: false }; PX_SIZE].into_boxed_slice())
+        PX = Box::into_raw(vec![Px { key: 0, gen: 0, seq: 0, x: 0.0, y: 0.0, w: 0.0, odd: false, v3: crate::interp::V3::default() }; PX_SIZE].into_boxed_slice())
             as *mut [Px; PX_SIZE];
         // MOH_SUBPIXEL=0: los vértices en píxeles enteros, como en la consola (tiemblan al moverse).
         PX_ON = std::env::var("MOH_SUBPIXEL").map_or(true, |v| v != "0");
@@ -258,6 +258,7 @@ pub fn line(m: &Mode, a: Vert, b: Vert) {
 
 /// Relleno (0x02, `ClearImage`, el fondo de `PutDrawEnv`).
 pub fn fill(x: i32, y: i32, w: i32, h: i32, color: u32) {
+    crate::interp::note_fill(x, y, w, h, color);
     if let Some(d) = dll() {
         (d.fill)(x, y, w, h, color);
     }
@@ -355,6 +356,8 @@ struct Px {
     /// La posición es la proyección de verdad, no la de la consola: el GTE recortó el vértice (fuera de ±1024) o la
     /// división se desbordó (muy cerca). El entero de la primitiva no se parece a (x, y).
     odd: bool,
+    /// Lo 3D, para los fotogramas intermedios (interp.rs).
+    v3: crate::interp::V3,
 }
 
 /// En el montón (solo con la DLL): un megabyte más en el ejecutable subiría la pila por encima de los 16 MB.
@@ -374,7 +377,7 @@ fn px_hash(key: u32) -> usize {
 ///
 /// Otro vértice con el mismo SXY y otra profundidad no borra este: los dos quedan de candidatos, y al dibujar se elige
 /// (`polygon_pos`).
-pub fn note_sxy(key: u32, x: f64, y: f64, w: f64, odd: bool) {
+pub fn note_sxy(key: u32, x: f64, y: f64, w: f64, odd: bool, v3: crate::interp::V3) {
     unsafe {
         if !PX_ON {
             return;
@@ -383,7 +386,7 @@ pub fn note_sxy(key: u32, x: f64, y: f64, w: f64, odd: bool) {
         let gen = PX_GEN;
         PX_SEQ = PX_SEQ.wrapping_add(1);
         let w = w as f32;
-        let new = Px { key, gen, seq: PX_SEQ, x: x as f32, y: y as f32, w, odd };
+        let new = Px { key, gen, seq: PX_SEQ, x: x as f32, y: y as f32, w, odd, v3 };
         let h = px_hash(key);
         let mut free = None;
         for i in 0..PX_PROBE {
@@ -453,6 +456,8 @@ pub struct VPos {
     pub y: f32,
     pub w: f32,
     pub src: Src,
+    /// Lo 3D del vértice (interp.rs), si se sabe.
+    pub v3: crate::interp::V3,
 }
 
 /// Las posiciones de los vértices de un polígono, por sus palabras de posición (SXY, la GPU mira 11 bits).
@@ -464,12 +469,12 @@ pub fn polygon_pos(words: &[u32], out: &mut [VPos]) {
     let sx = |v: u32| (((v << 21) as i32) >> 21) as f32;
     let persp = unsafe { PERSPECTIVE };
     let n = words.len();
-    let mut cands = [[Px { key: 0, gen: 0, seq: 0, x: 0.0, y: 0.0, w: 0.0, odd: false }; PX_CANDS]; 4];
+    let mut cands = [[Px { key: 0, gen: 0, seq: 0, x: 0.0, y: 0.0, w: 0.0, odd: false, v3: crate::interp::V3::default() }; PX_CANDS]; 4];
     let mut nc = [0usize; 4];
     let mut any_multi = false;
     for i in 0..n {
         let int = (sx(words[i] & 0xFFFF), sx(words[i] >> 16));
-        out[i] = VPos { x: int.0, y: int.1, w: f32::NAN, src: Src::Missing };
+        out[i] = VPos { x: int.0, y: int.1, w: f32::NAN, src: Src::Missing, v3: Default::default() };
         let mut all = [cands[i][0]; PX_CANDS];
         let found = px_lookup(words[i], &mut all);
         if found == 0 {
@@ -545,6 +550,7 @@ pub fn polygon_pos(words: &[u32], out: &mut [VPos]) {
             x,
             y,
             w: e.w,
+            v3: if unsure || !crate::interp::current(&e.v3) { Default::default() } else { e.v3 },
             src: if e.odd {
                 Src::Odd
             } else if nc[i] > 1 {
@@ -653,6 +659,7 @@ pub fn wide() -> bool {
 /// Se ha cargado el overlay `file`.
 pub fn on_overlay(file: &str) {
     fullview_overlay(file);
+    crate::interp::on_overlay(file);
     // Búfer de profundidad: solo en los niveles (en la shell las tablas son otras); MOH_DEPTH=0 lo quita.
     let depth = std::env::var("MOH_DEPTH").map_or(true, |v| v != "0");
     unsafe { DEPTH_ON = depth && (file == "LEVEL.BIN" || file == "LEVEL2P.BIN") };

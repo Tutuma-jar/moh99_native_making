@@ -391,6 +391,9 @@ fn show(st: &mut State, over: Option<crate::psx::gpu::Display>) {
                 vram: st.show_vram,
             };
             let (ww, wh) = w.get_size();
+            if over.is_none() && !st.show_vram {
+                crate::interp::before_present(d.x, d.y);
+            }
             crate::gfx::present(&show, ww, wh);
             w.update();
             st.buf.clear();

@@ -51,6 +51,8 @@ struct Settings {
     invert: bool,
     wide: bool,
     console_tex: bool,
+    /// Sin fotogramas intermedios (30 por segundo, como en la consola).
+    no_interp: bool,
     scale: u32,
     soft: bool,
     /// Ruta del `.bin`, si no es el que hay en la carpeta.
@@ -76,6 +78,7 @@ impl Default for Settings {
             invert: false,
             wide: false,
             console_tex: false,
+            no_interp: false,
             scale: 0,
             soft: false,
             disc: String::new(),
@@ -120,6 +123,7 @@ impl Settings {
                 "panoramico" => s.wide = b,
                 // Antes "perspectiva" (apagada por defecto); ahora va puesta salvo que se pida lo contrario.
                 "texturas_consola" => s.console_tex = b,
+                "sin_intermedios" => s.no_interp = b,
                 // Antes "escala" (4 por defecto); ahora 0 es automática (con bordes suavizados).
                 "resolucion" => s.scale = v.parse().unwrap_or(0),
                 "software" => s.soft = b,
@@ -139,7 +143,7 @@ impl Settings {
         let b = |x: bool| if x { "1" } else { "0" };
         let text = format!(
             "modo={mode}\npuerto={}\nip={}\npuerto_otro={}\nretardo_red={}\nservidor={}\nservidor_dir={}\nsala={}\nnombre_sala={}\nsala_privada={}\nrollback={}\nraton={}\nsensibilidad={}\ninvertir={}\n\
-             panoramico={}\ntexturas_consola={}\nresolucion={}\nsoftware={}\ndisco={}\n",
+             panoramico={}\ntexturas_consola={}\nsin_intermedios={}\nresolucion={}\nsoftware={}\ndisco={}\n",
             self.host_port,
             self.join_ip,
             self.join_port,
@@ -155,6 +159,7 @@ impl Settings {
             b(self.invert),
             b(self.wide),
             b(self.console_tex),
+            b(self.no_interp),
             self.scale,
             b(self.soft),
             self.disc
@@ -336,6 +341,9 @@ impl App {
         // En red, lo que cambia el juego (el panorámico) lo decide el anfitrión.
         if s.wide && s.mode != Mode::Join {
             cmd.env("MOH_WIDE", "1");
+        }
+        if s.no_interp {
+            cmd.env("MOH_INTERP", "0");
         }
         if s.console_tex {
             cmd.env("MOH_PERSPECTIVE", "0");
@@ -668,6 +676,7 @@ impl eframe::App for App {
                         egui::Checkbox::new(&mut self.s.wide, "Panorámico 16:9 en las misiones"),
                     );
                     ui.checkbox(&mut self.s.console_tex, "Texturas como en la consola (se tuercen al moverse)");
+                    ui.checkbox(&mut self.s.no_interp, "Movimiento a 30 imágenes por segundo, como en la consola");
                     ui.horizontal(|ui| {
                         ui.add_enabled_ui(!self.s.soft, |ui| {
                             ui.label("Resolución:");

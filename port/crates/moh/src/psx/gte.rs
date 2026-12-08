@@ -402,14 +402,20 @@ impl Gte {
         let (sx, sy) = self.sxy[2];
         let key = pack(sx, sy);
         let w = z_unshifted as f64 / 4096.0;
+        let v3 = crate::interp::note_vertex(
+            cam.map(|c| c as f64 / 4096.0),
+            self.h as f64,
+            self.ofx as f64 / 65536.0,
+            self.ofy as f64 / 65536.0,
+        );
         if sx as i64 == x && sy as i64 == y && (self.h as u32) < self.sz[3] as u32 * 2 {
-            crate::gfx::note_sxy(key, fx as f64 / 65536.0, fy as f64 / 65536.0, w, false);
+            crate::gfx::note_sxy(key, fx as f64 / 65536.0, fy as f64 / 65536.0, w, false, v3);
         } else if z_unshifted > 0 {
             let k = self.h as f64 / z_unshifted as f64;
             let kx = if crate::gfx::wide() { k * 0.75 } else { k };
             let tx = self.ofx as f64 / 65536.0 + cam[0] as f64 * kx;
             let ty = self.ofy as f64 / 65536.0 + cam[1] as f64 * k;
-            crate::gfx::note_sxy(key, tx, ty, w, true);
+            crate::gfx::note_sxy(key, tx, ty, w, true, v3);
         }
         if last {
             let m0 = div * self.dqa as i64 + self.dqb as i64;

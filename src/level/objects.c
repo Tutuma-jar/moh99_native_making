@@ -1,5 +1,9 @@
 /* Objetos: creación, lista, actualización y dibujo (objects.cpp en el original). */
 #include "game.h"
+#ifdef PORT
+#include "port_draw.h"
+void Scene_Draw(Obj *obj, DrawCtx *ctx);
+#endif
 
 s32 Obj_Move(Obj *obj);
 void Obj_DrawModel(Obj *obj, DrawCtx *ctx, s32 bias);
@@ -1480,6 +1484,22 @@ void Obj_DrawAll(DrawCtx *ctx, Obj *obj) {
         onDraw = obj2->onDraw;
         other = obj2->next;
         if (onDraw != NULL) {
+#ifdef PORT
+            {
+                s32 kind = PORT_DRAW_OBJ;
+
+                if (onDraw == Scene_Draw) {
+                    kind = PORT_DRAW_WORLD;
+#ifndef LEVEL2P
+                } else if (obj2->type == TYPE_PLAYER) {
+#else
+                } else if (obj2 == g_pViewPlayer) {
+#endif
+                    kind = PORT_DRAW_VIEW;
+                }
+                port_draw_tag(kind, obj2);
+            }
+#endif
             onDraw(obj2, ctx);
         }
         mdl = obj2->render;
@@ -1499,6 +1519,9 @@ void Obj_DrawAll(DrawCtx *ctx, Obj *obj) {
             Obj_Delete(obj2);
         }
     }
+#ifdef PORT
+    port_draw_tag(PORT_DRAW_NONE, NULL);
+#endif
 }
 
 /* Copia posición y giro a prevPos y prevRot. */

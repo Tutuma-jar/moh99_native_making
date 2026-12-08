@@ -421,6 +421,7 @@ impl Gpu {
                 let (x, y) = ((c[1] & 0x3F0) as i32, ((c[1] >> 16) & 0x1FF) as i32);
                 let (w, h) = ((((c[2] & 0x3FF) + 15) & !15) as i32, ((c[2] >> 16) & 0x1FF) as i32);
                 fill(x, y, w, h, rgb15(r, g, b));
+                crate::interp::rec_fill(x, y, w, h, c[0] & 0xFF_FFFF);
                 crate::gfx::fill(x, y, w, h, c[0] & 0xFF_FFFF);
             }
             0x20..=0x3F => {
@@ -499,11 +500,14 @@ impl Gpu {
                         span(xs) <= 1023 && span(ys) <= 511
                     };
                     let mut out = Vec::with_capacity(6);
+                    let mut out3 = Vec::with_capacity(6);
                     for t in [[0, 1, 2], [1, 2, 3]].into_iter().take(n - 2) {
                         if fits(t) {
                             out.extend(t.map(|i| hv[i]));
+                            out3.extend(t.map(|i| pos[i].v3));
                         }
                     }
+                    crate::interp::rec_tris(&m, &out, &out3, self.ot_entry, known);
                     crate::gfx::triangles(&m, &out);
                 }
             }
@@ -545,6 +549,7 @@ impl Gpu {
                     for s in pts.windows(2) {
                         if (s[1].x - s[0].x).abs() <= 1023 && (s[1].y - s[0].y).abs() <= 511 {
                             let c1 = if gouraud { &s[1] } else { &s[0] };
+                            crate::interp::rec_line(&m, hv(&s[0], &s[0]), hv(&s[1], c1), self.ot_entry);
                             crate::gfx::line(&m, hv(&s[0], &s[0]), hv(&s[1], c1));
                         }
                     }
@@ -574,6 +579,7 @@ impl Gpu {
                     // Los sprites usan la página de textura que haya puesta (E1).
                     let m = self.hw_mode(tex.map(|t| t.2), op & 2 != 0, op & 1 != 0);
                     let uv = tex.map_or((0, 0), |t| (t.0, t.1));
+                    crate::interp::rec_rect(&m, x, y, w, h, c[0] & 0xFF_FFFF, uv, self.ot_entry);
                     crate::gfx::rect(&m, x, y, w, h, c[0] & 0xFF_FFFF, uv);
                 }
             }
@@ -582,6 +588,7 @@ impl Gpu {
                 let (dx, dy) = ((c[2] & 0x3FF) as i32, ((c[2] >> 16) & 0x1FF) as i32);
                 let (w, h) = ((c[3] & 0xFFFF) as i32, (c[3] >> 16) as i32);
                 move_image(sx, sy, w, h, dx, dy);
+                crate::interp::rec_abort();
                 crate::gfx::copy(sx, sy, w, h, dx, dy);
             }
             0xE1 => self.set_tpage(c[0]),
@@ -825,6 +832,7 @@ pub unsafe extern "C" fn DrawOTag(ot: *const u32) {
     // (pantallas de carga, una sola primitiva) es todo 2D.
     g.hud = true;
     g.ot_entry = None;
+    let rec = crate::interp::frame_begin((g.ox, g.oy), (g.x1, g.y1, g.x2, g.y2), NODRAW.load(Ordering::Relaxed));
     loop {
         let tag = *p;
         let len = (tag >> 24) as usize;
@@ -849,6 +857,9 @@ pub unsafe extern "C" fn DrawOTag(ot: *const u32) {
         }
     }
     g.ot_entry = None;
+    if rec {
+        crate::interp::frame_end();
+    }
     crate::gfx::end_draw(true);
     after_draw();
     crate::psx::sys::add_raster(t0.elapsed());
