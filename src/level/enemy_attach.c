@@ -833,6 +833,11 @@ void Enemy_AlertStep(void) {
         { Obj *t = ObjFromHandle(g_AlertQueue.caller); a = t; }
         { s32 o = j << 2; b = ObjFromHandle(*(s32 *) OFF_PTR(g_AlertQueue.others, o)); }
         ok = 0;
+#ifdef PORT
+        /* El que da la voz o el compañero ya no está (su hueco de g_ObjectTable es NULL): el original lee igualmente su
+           handle en la memoria baja de la PS1, que no es de ese objeto, y lo da por caducado. */
+        if (a != NULL && b != NULL)
+#endif
         if (Handle_IsStale(&a->handle) == 0) {
             ok = Handle_IsStale(&b->handle) == 0;
         }
