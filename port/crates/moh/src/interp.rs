@@ -30,6 +30,9 @@ use std::collections::HashMap;
 use std::ptr::addr_of_mut;
 
 pub const NONE: u8 = 0;
+/// La entrada de la tabla con la que va el relleno de huecos (`gap_fill`): su holgura en el búfer de profundidad
+/// (`MOH_DEPTH_SLACK` por entrada) lo deja detrás de cualquier profundidad del escenario.
+const GAP_ENTRY: u32 = 0x2000;
 pub const WORLD: u8 = 1;
 pub const VIEW: u8 = 2;
 pub const OBJ: u8 = 3;
@@ -778,6 +781,9 @@ fn gap_fill(cx: &Ctx) {
         }
         let mut m = *m;
         m.area = (m.area.0 + d.0, m.area.1 + d.1, m.area.2 + d.0, m.area.3 + d.1);
+        // Detrás de todo lo de B (la holgura de una entrada muy lejana): solo tapa los huecos y nunca gana a lo que B
+        // sí pinta (lo de A a medio camino no siempre cae bien: se colaba por delante y dejaba trozos negros).
+        m.zbuf = Some(GAP_ENTRY);
         crate::gfx::triangles(&m, &out);
     }
 }
