@@ -37,9 +37,11 @@ arranca `moh.exe`; `cargo run` no vale, porque el crate es la DLL.
 la del README de la raíz) que haya junto al ejecutable o, si no, en `disc/`; si está en otro sitio, pon la ruta del
 `.bin` en `MOH_DISC`.
 
-La imagen la pinta la tarjeta gráfica (`moh_gfx.dll`, que `cargo build` deja junto a `moh.exe`) a cuatro veces la
-resolución de la consola y con los vértices en posiciones de subpíxel, así que el escenario no tiembla al moverse.
-`MOH_SCALE=n` cambia la escala (de 1 a 8), `MOH_SUBPIXEL=0` deja los vértices en píxeles enteros, como en la consola,
+La imagen la pinta la tarjeta gráfica (`moh_gfx.dll`, que `cargo build` deja junto a `moh.exe`) a varias veces la
+resolución de la consola y con los vértices en posiciones de subpíxel, así que el escenario no tiembla al moverse. Por
+defecto la escala es la que deja la imagen al menos al doble de las líneas de la pantalla del PC (de 4 a 8), y al
+reducirla a la ventana cada píxel es la media de los que cubre (hasta 4×4): los bordes salen suavizados.
+`MOH_SCALE=n` fija la escala (de 1 a 8; «Resolución» en el lanzador), `MOH_SUBPIXEL=0` deja los vértices en píxeles enteros, como en la consola,
 y `MOH_RENDER=soft` pinta la ventana por software, con la imagen de la consola tal cual (también si falta la DLL o no hay
 tarjeta que valga). Las texturas van con corrección de perspectiva (necesita la precisión de subpíxel): la consola las
 interpola en línea recta y se tuercen y resbalan en los suelos y paredes cercanos al moverse; `MOH_PERSPECTIVE=0` (o

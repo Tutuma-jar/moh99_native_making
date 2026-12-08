@@ -171,7 +171,10 @@ pub fn init(window: &impl raw_window_handle::HasWindowHandle) {
     }) else {
         return;
     };
-    let scale = std::env::var("MOH_SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(4u32).clamp(1, 8);
+    let scale = match std::env::var("MOH_SCALE").ok().and_then(|v| v.parse::<u32>().ok()) {
+        Some(s) if s > 0 => s.clamp(1, 8),
+        _ => auto_scale(),
+    };
     let init = api::Init {
         version: api::API_VERSION,
         hwnd: h.hwnd.get(),
@@ -211,6 +214,18 @@ pub fn init(window: &impl raw_window_handle::HasWindowHandle) {
             STATS = Some([0; 12]);
         }
     }
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn GetSystemMetrics(index: i32) -> i32;
+}
+
+/// La escala por defecto: que la pantalla de la consola (240 líneas) salga al menos al doble de las de la pantalla del
+/// PC, para que al reducirla los bordes queden suavizados (de 4 a 8; la DLL la baja si la tarjeta no da para tanto).
+fn auto_scale() -> u32 {
+    let cy = unsafe { GetSystemMetrics(1) }.max(480) as u32; // SM_CYSCREEN
+    (cy * 2).div_ceil(240).clamp(4, 8)
 }
 
 // ---------------------------------------------------------------------------------------------------------------

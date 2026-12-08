@@ -76,7 +76,7 @@ impl Default for Settings {
             invert: false,
             wide: false,
             console_tex: false,
-            scale: 4,
+            scale: 0,
             soft: false,
             disc: String::new(),
         }
@@ -120,7 +120,8 @@ impl Settings {
                 "panoramico" => s.wide = b,
                 // Antes "perspectiva" (apagada por defecto); ahora va puesta salvo que se pida lo contrario.
                 "texturas_consola" => s.console_tex = b,
-                "escala" => s.scale = v.parse().unwrap_or(4),
+                // Antes "escala" (4 por defecto); ahora 0 es automática (con bordes suavizados).
+                "resolucion" => s.scale = v.parse().unwrap_or(0),
                 "software" => s.soft = b,
                 "disco" => s.disc = v.into(),
                 _ => {}
@@ -138,7 +139,7 @@ impl Settings {
         let b = |x: bool| if x { "1" } else { "0" };
         let text = format!(
             "modo={mode}\npuerto={}\nip={}\npuerto_otro={}\nretardo_red={}\nservidor={}\nservidor_dir={}\nsala={}\nnombre_sala={}\nsala_privada={}\nrollback={}\nraton={}\nsensibilidad={}\ninvertir={}\n\
-             panoramico={}\ntexturas_consola={}\nescala={}\nsoftware={}\ndisco={}\n",
+             panoramico={}\ntexturas_consola={}\nresolucion={}\nsoftware={}\ndisco={}\n",
             self.host_port,
             self.join_ip,
             self.join_port,
@@ -339,7 +340,7 @@ impl App {
         if s.console_tex {
             cmd.env("MOH_PERSPECTIVE", "0");
         }
-        if s.scale != 4 {
+        if s.scale != 0 {
             cmd.env("MOH_SCALE", s.scale.to_string());
         }
         if s.soft {
@@ -670,7 +671,11 @@ impl eframe::App for App {
                     ui.horizontal(|ui| {
                         ui.add_enabled_ui(!self.s.soft, |ui| {
                             ui.label("Resolución:");
-                            ui.add(egui::Slider::new(&mut self.s.scale, 1..=8).prefix("×"));
+                            ui.add(
+                                egui::Slider::new(&mut self.s.scale, 0..=8)
+                                    .custom_formatter(|v, _| if v < 0.5 { "auto".into() } else { format!("×{v}") }),
+                            )
+                            .on_hover_text("Auto: según la pantalla, con los bordes suavizados");
                         });
                         ui.checkbox(&mut self.s.soft, "Como la consola (sin GPU)");
                     });

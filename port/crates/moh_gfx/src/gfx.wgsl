@@ -156,6 +156,9 @@ fn pbyte(k: u32, row: u32) -> u32 {
 
 @fragment
 fn fs_disp(i: DOut) -> @location(0) vec4<f32> {
+    // Cuántos píxeles de la VRAM grande cubre uno de la ventana (antes de ramificar: las derivadas, en flujo uniforme).
+    let p0 = (pu.src.xy + i.uv * pu.src.zw) * pu.scale / vec2<f32>(textureDimensions(hires));
+    let fp = fwidth(p0) * vec2<f32>(textureDimensions(hires));
     if (pu.mode == 3u) {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
@@ -172,10 +175,18 @@ fn fs_disp(i: DOut) -> @location(0) vec4<f32> {
         let t = textureLoad(pvram, vec2<u32>(x & 1023u, y & 511u), 0).r;
         return vec4<f32>(rgb15(t) / 31.0, 1.0);
     }
-    // La zona de pantalla de la VRAM grande, sin salirse de ella al filtrar.
+    // La zona de pantalla de la VRAM grande, sin salirse de ella al filtrar. Si es más grande que la ventana, cada píxel
+    // de la ventana es la media de los de la VRAM grande que cubre (hasta 4×4 muestras): bordes suavizados.
     let size = vec2<f32>(textureDimensions(hires));
     let lo = (pu.src.xy * pu.scale + 0.5) / size;
     let hi = ((pu.src.xy + pu.src.zw) * pu.scale - 0.5) / size;
-    let p = clamp((pu.src.xy + i.uv * pu.src.zw) * pu.scale / size, lo, hi);
-    return vec4<f32>(textureSampleLevel(hires, samp, p, 0.0).rgb, 1.0);
+    let k = vec2<i32>(clamp(ceil(fp - 0.01), vec2<f32>(1.0), vec2<f32>(4.0)));
+    var acc = vec3<f32>(0.0);
+    for (var y = 0; y < k.y; y++) {
+        for (var x = 0; x < k.x; x++) {
+            let o = ((vec2<f32>(f32(x), f32(y)) + 0.5) / vec2<f32>(k) - 0.5) * fp / size;
+            acc += textureSampleLevel(hires, samp, clamp(p0 + o, lo, hi), 0.0).rgb;
+        }
+    }
+    return vec4<f32>(acc / f32(k.x * k.y), 1.0);
 }
