@@ -463,6 +463,19 @@ void StartCompartmentStream(char *name, s32 i) {
     g_CompartmentDefs[i].tsp = CdStream_Open(name, 0, 10000, g_CompartmentBufs[i]);
     g_LoadingCompartment = i;
     printf(s_StartingCompartmentStream, name, g_FrameCount);
+#ifdef PORT
+    /* Puerto nativo: en la consola cada tramo del compartimento se leía tras una lectura de la música (unos 4 s entre
+     * una y otra), y uno entero tardaba de 8 a 10 s: si el jugador iba más deprisa, llegaba a donde aún no había
+     * escenario. Aquí el CD lee al instante, así que se lee entero ya; MainLoop lo monta en el fotograma siguiente. */
+    {
+        u8 loc[8];
+
+        while (g_CdStreams[0].active) {
+            DsIntToPos(g_CdStreams[0].loc, loc);
+            CdStream_Read(loc, 0x32, 0);
+        }
+    }
+#endif
 }
 
 INCLUDE_RODATA("asm/level/nonmatchings/tsp", s_FinishedLoadingCompartment);
