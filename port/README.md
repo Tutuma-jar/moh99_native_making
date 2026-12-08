@@ -41,9 +41,13 @@ La imagen la pinta la tarjeta gráfica (`moh_gfx.dll`, que `cargo build` deja ju
 resolución de la consola y con los vértices en posiciones de subpíxel, así que el escenario no tiembla al moverse.
 `MOH_SCALE=n` cambia la escala (de 1 a 8), `MOH_SUBPIXEL=0` deja los vértices en píxeles enteros, como en la consola,
 y `MOH_RENDER=soft` pinta la ventana por software, con la imagen de la consola tal cual (también si falta la DLL o no hay
-tarjeta que valga). `MOH_PERSPECTIVE=1` pinta las texturas con corrección de perspectiva (la consola las interpola en
-línea recta y se tuercen en los suelos y paredes cercanos; necesita la precisión de subpíxel). Con cualquiera de ellos
-el juego hace lo mismo: una partida grabada con uno se repite con otro.
+tarjeta que valga). Las texturas van con corrección de perspectiva (necesita la precisión de subpíxel): la consola las
+interpola en línea recta y se tuercen y resbalan en los suelos y paredes cercanos al moverse; `MOH_PERSPECTIVE=0` (o
+«Texturas como en la consola» en el lanzador) las deja así. Los vértices que la consola recorta o no sabe dividir (muy
+cerca de la cámara) van donde de verdad caen, para que también esos polígonos se corrijan, y cada triángulo toma solo
+texels de los suyos. `MOH_PERSP_STATS=1` apunta en el registro cada 300 fotogramas cuántos polígonos con textura van
+corregidos y por qué no los demás (el marcador y los sprites no tienen profundidad). Con cualquiera de ellos el juego
+hace lo mismo: una partida grabada con uno se repite con otro.
 
 `MOH_WIDE=1` juega las misiones en panorámico (16:9): se ve más a los lados y el marcador conserva sus proporciones,
 centrado en la zona 4:3. Los menús y los vídeos siguen en 4:3. Esto sí cambia lo que el juego ve (la cámara recorta
@@ -261,7 +265,7 @@ de este PC y deja elegir el puerto, el retardo, automático por defecto, y el ro
 otro, o la partida de la lista de las que hay en la red local); o, en los dos casos, por un servidor de partidas
 (su dirección; el anfitrión pone nombre a su partida, o la hace privada, y el otro la elige en la lista del servidor o
 escribe su código); y las opciones (ratón y
-teclado con su sensibilidad, panorámico, perspectiva, resolución, sin GPU). Arranca `moh.exe` con las variables de
+teclado con su sensibilidad, panorámico, texturas como en la consola, resolución, sin GPU). Arranca `moh.exe` con las variables de
 entorno de arriba (en red, con la sala de espera: `MOH_LOBBY=1`) y, mientras el juego está abierto, enseña lo último
 que `moh.log` dice de la red; al cerrarse el juego, dice por qué (el otro ha salido, no contesta, no le deja entrar…). Lo elegido se
 guarda en `lanzador.ini`, junto a él; `--jugar` arranca enseguida con eso (para un acceso directo). Los dos PCs de una
@@ -410,6 +414,11 @@ port/tools/verify_matching.sh [ruta del clon]   # copia include/ y src/ de este 
   `moh_engine.dll` (arriba); la interfaz es `crates/moh_gfx/src/api.rs`. Corrección de perspectiva: el GTE apunta
   también la profundidad de cada vértice, y si la sabe de los tres de un triángulo, la tarjeta interpola textura y
   color con ella (si dos vértices dan el mismo entero con profundidades distintas, ese triángulo va en línea recta).
+  Un vértice que el GTE recorta (fuera de ±1024) o no sabe dividir (más cerca que H/2) se apunta con su proyección de
+  verdad, en coma flotante desde las coordenadas de la cámara, para que los polígonos más cercanos, los que más se
+  tuercen, también se corrijan; si al final el polígono va en línea recta, vuelve a donde lo pone la consola. El
+  sombreador no deja salir las coordenadas de textura del rectángulo de las de cada triángulo (un error de redondeo
+  en un borde tomaría el texel de al lado).
 - Panorámico (`MOH_WIDE`, solo con LEVEL o LEVEL2P cargado): el GTE encoge la X proyectada a 3/4 alrededor del centro
   y `camera.c` (bajo `PORT`) ensancha 4/3 el recorte horizontal de la vista, así que cabe un tercio más de escena en los
   mismos 512 píxeles, que la ventana estira a 16:9. Lo plano (marcador, textos, mira) se encoge a 3/4 en la DLL para que
@@ -453,6 +462,13 @@ port/tools/verify_matching.sh [ruta del clon]   # copia include/ y src/ de este 
   `port_ov_<grupo>_start` y `_end`, que es lo que resume la huella.
 
 ## Estado
+
+Fase 8 (cambios en el juego que valen la pena, más allá del original), empezada. Paso 1 hecho: las texturas ya no se
+tuercen ni resbalan al moverse (corrección de perspectiva por defecto, arriba). Medido con `MOH_PERSP_STATS=1` andando y
+girando en la misión 1: el 94 % de los polígonos con textura iba ya corregido, el 2 % eran los más cercanos, con un
+vértice recortado (ahora también se corrigen), y de lo que queda sin corregir, los grandes son el marcador (2D) y
+algún triángulo de un solo texel con un vértice detrás de la cámara; los ambiguos (mismo entero, distinta
+profundidad) son casi todos pequeños y lejanos.
 
 Fase 7 (cimientos para jugar en el navegador y con más jugadores), planificada en [docs/fase7.md](docs/fase7.md),
 empezada. Paso 1 hecho: el motor lleva el bucle de LEVEL2P (arriba). Comprobado con una grabación de 2 599 retrazados

@@ -371,17 +371,15 @@ impl Gte {
     /// RTPS/RTPT: un vértice por la matriz de rotación y la traslación, y su proyección.
     fn rtp(&mut self, n: usize, shift: u32, lm: bool, last: bool) {
         let v = self.v[n].map(|x| x as i64);
-        let mut z_unshifted = 0;
+        let mut cam = [0i64; 3];
         for i in 0..3 {
             let s = ((self.tr[i] as i64) << 12)
                 + self.rt[i][0] as i64 * v[0]
                 + self.rt[i][1] as i64 * v[1]
                 + self.rt[i][2] as i64 * v[2];
-            let s = self.set_mac(i + 1, s, shift);
-            if i == 2 {
-                z_unshifted = s;
-            }
+            cam[i] = self.set_mac(i + 1, s, shift);
         }
+        let z_unshifted = cam[2];
         self.set_ir(1, self.mac[1], lm);
         self.set_ir(2, self.mac[2], lm);
         // IR3: la bandera se mira con el valor desplazado 12 siempre (rareza del hardware).
@@ -399,9 +397,19 @@ impl Gte {
         let (x, y) = (fx >> 16, fy >> 16);
         self.push_sxy(x, y);
         // La posición con sus 16 bits de fracción, para el renderizador por GPU (no cambia nada de lo que ve el juego).
+        // Si el GTE lo recortó (fuera de ±1024) o no supo dividir (más cerca que H/2), la proyección de verdad, para
+        // que esos polígonos, los más cercanos, también vayan con corrección de perspectiva.
         let (sx, sy) = self.sxy[2];
-        if sx as i64 == x && sy as i64 == y {
-            crate::gfx::note_sxy(pack(sx, sy), fx as f64 / 65536.0, fy as f64 / 65536.0, z_unshifted as f64 / 4096.0);
+        let key = pack(sx, sy);
+        let w = z_unshifted as f64 / 4096.0;
+        if sx as i64 == x && sy as i64 == y && (self.h as u32) < self.sz[3] as u32 * 2 {
+            crate::gfx::note_sxy(key, fx as f64 / 65536.0, fy as f64 / 65536.0, w, false);
+        } else if z_unshifted > 0 {
+            let k = self.h as f64 / z_unshifted as f64;
+            let kx = if crate::gfx::wide() { k * 0.75 } else { k };
+            let tx = self.ofx as f64 / 65536.0 + cam[0] as f64 * kx;
+            let ty = self.ofy as f64 / 65536.0 + cam[1] as f64 * k;
+            crate::gfx::note_sxy(key, tx, ty, w, true);
         }
         if last {
             let m0 = div * self.dqa as i64 + self.dqb as i64;

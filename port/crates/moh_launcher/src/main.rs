@@ -50,7 +50,7 @@ struct Settings {
     sens: f32,
     invert: bool,
     wide: bool,
-    perspective: bool,
+    console_tex: bool,
     scale: u32,
     soft: bool,
     /// Ruta del `.bin`, si no es el que hay en la carpeta.
@@ -75,7 +75,7 @@ impl Default for Settings {
             sens: 1.0,
             invert: false,
             wide: false,
-            perspective: false,
+            console_tex: false,
             scale: 4,
             soft: false,
             disc: String::new(),
@@ -118,7 +118,8 @@ impl Settings {
                 "sensibilidad" => s.sens = v.parse().unwrap_or(1.0),
                 "invertir" => s.invert = b,
                 "panoramico" => s.wide = b,
-                "perspectiva" => s.perspective = b,
+                // Antes "perspectiva" (apagada por defecto); ahora va puesta salvo que se pida lo contrario.
+                "texturas_consola" => s.console_tex = b,
                 "escala" => s.scale = v.parse().unwrap_or(4),
                 "software" => s.soft = b,
                 "disco" => s.disc = v.into(),
@@ -137,7 +138,7 @@ impl Settings {
         let b = |x: bool| if x { "1" } else { "0" };
         let text = format!(
             "modo={mode}\npuerto={}\nip={}\npuerto_otro={}\nretardo_red={}\nservidor={}\nservidor_dir={}\nsala={}\nnombre_sala={}\nsala_privada={}\nrollback={}\nraton={}\nsensibilidad={}\ninvertir={}\n\
-             panoramico={}\nperspectiva={}\nescala={}\nsoftware={}\ndisco={}\n",
+             panoramico={}\ntexturas_consola={}\nescala={}\nsoftware={}\ndisco={}\n",
             self.host_port,
             self.join_ip,
             self.join_port,
@@ -152,7 +153,7 @@ impl Settings {
             self.sens,
             b(self.invert),
             b(self.wide),
-            b(self.perspective),
+            b(self.console_tex),
             self.scale,
             b(self.soft),
             self.disc
@@ -335,8 +336,8 @@ impl App {
         if s.wide && s.mode != Mode::Join {
             cmd.env("MOH_WIDE", "1");
         }
-        if s.perspective {
-            cmd.env("MOH_PERSPECTIVE", "1");
+        if s.console_tex {
+            cmd.env("MOH_PERSPECTIVE", "0");
         }
         if s.scale != 4 {
             cmd.env("MOH_SCALE", s.scale.to_string());
@@ -665,7 +666,7 @@ impl eframe::App for App {
                         self.s.mode != Mode::Join,
                         egui::Checkbox::new(&mut self.s.wide, "Panorámico 16:9 en las misiones"),
                     );
-                    ui.checkbox(&mut self.s.perspective, "Texturas con corrección de perspectiva");
+                    ui.checkbox(&mut self.s.console_tex, "Texturas como en la consola (se tuercen al moverse)");
                     ui.horizontal(|ui| {
                         ui.add_enabled_ui(!self.s.soft, |ui| {
                             ui.label("Resolución:");

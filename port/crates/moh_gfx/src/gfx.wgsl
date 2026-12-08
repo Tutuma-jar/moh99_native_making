@@ -19,6 +19,7 @@ struct VIn {
     @location(3) tex: u32,
     @location(4) win: u32,
     @location(5) w: f32,
+    @location(6) uvbox: u32,
 };
 
 struct VOut {
@@ -27,6 +28,7 @@ struct VOut {
     @location(1) color: vec3<f32>,
     @location(2) @interpolate(flat) tex: u32,
     @location(3) @interpolate(flat) win: u32,
+    @location(4) @interpolate(flat) uvbox: u32,
 };
 
 @vertex
@@ -39,6 +41,7 @@ fn vs_draw(i: VIn) -> VOut {
     o.color = vec3<f32>(f32(i.color & 0xFFu), f32((i.color >> 8u) & 0xFFu), f32((i.color >> 16u) & 0xFFu));
     o.tex = i.tex;
     o.win = i.win;
+    o.uvbox = i.uvbox;
     return o;
 }
 
@@ -71,8 +74,16 @@ fn fs_draw(i: VOut) -> @location(0) vec4<f32> {
     if ((i.tex & TEXTURED) == 0u) {
         return vec4<f32>(i.color / 255.0, a);
     }
-    var u = u32(max(floor(i.uv.x), 0.0)) & 255u;
-    var v = u32(max(floor(i.uv.y), 0.0)) & 255u;
+    // Dentro de las coordenadas del triángulo (y su último texel): el redondeo en un borde no toma el de al lado
+    // (uvbox 0: sin límite).
+    let lo = vec2<f32>(f32(i.uvbox & 255u), f32((i.uvbox >> 8u) & 255u));
+    let hi = vec2<f32>(f32((i.uvbox >> 16u) & 255u), f32(i.uvbox >> 24u)) + 0.999;
+    var uv = max(i.uv, vec2<f32>(0.0));
+    if (i.uvbox != 0u) {
+        uv = clamp(i.uv, lo, hi);
+    }
+    var u = u32(floor(uv.x)) & 255u;
+    var v = u32(floor(uv.y)) & 255u;
     let mx = i.win & 31u;
     let my = (i.win >> 5u) & 31u;
     let ox = (i.win >> 10u) & 31u;

@@ -41,6 +41,9 @@ struct V {
     win: u32,
     /// Profundidad para interpolar con corrección de perspectiva (1: en línea recta, como la consola).
     w: f32,
+    /// Las coordenadas de textura mínimas y máximas del triángulo (u, v, u, v; un byte cada una): con la corrección
+    /// de perspectiva, un error de redondeo en el borde no puede tomar el texel de al lado.
+    uvbox: u32,
 }
 
 const TEXTURED: u32 = 1 << 23;
@@ -305,7 +308,7 @@ impl Gfx {
             bind_group_layouts: &[Some(&draw_bgl)],
             immediate_size: 0,
         });
-        let attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Uint32, 3 => Uint32, 4 => Uint32, 5 => Float32];
+        let attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Uint32, 3 => Uint32, 4 => Uint32, 5 => Float32, 6 => Uint32];
         use wgpu::{BlendFactor as F, BlendOperation as O};
         let blends = [
             None,
@@ -575,15 +578,33 @@ impl Gfx {
                 | TEXTURED
                 | if m.raw != 0 { RAW } else { 0 };
         }
-        let mk = |p: &Vert, flags: u32| V {
+        // 0: sin límite (un rectángulo que pasa del texel 255 y da la vuelta en la página).
+        let uvbox = |t: &[Vert]| {
+            if t.iter().any(|p| p.u > 255.0 || p.v > 255.0) {
+                return 0;
+            }
+            let b = |f: fn(&Vert) -> f32, max: bool| {
+                let it = t.iter().map(|p| f(p).clamp(0.0, 255.0) as u32);
+                if max { it.max() } else { it.min() }.unwrap_or(0)
+            };
+            b(|p| p.u, false) | b(|p| p.v, false) << 8 | b(|p| p.u, true) << 16 | b(|p| p.v, true) << 24
+        };
+        let mk = |p: &Vert, flags: u32, uvbox: u32| V {
             pos: [p.x * s, p.y * s],
             uv: [p.u, p.v],
             color: p.color,
             tex: tex | flags,
             win: m.win,
             w: p.w,
+            uvbox,
         };
-        let build = |flags: u32| vs.iter().map(|p| mk(p, flags)).collect::<Vec<_>>();
+        let build = |flags: u32| {
+            vs.chunks(3).flat_map(|t| {
+                let bx = uvbox(t);
+                t.iter().map(move |p| mk(p, flags, bx))
+            })
+            .collect::<Vec<_>>()
+        };
         if m.semi < 0 {
             self.push(PIPE_OPAQUE, sc, &build(0));
             return;
@@ -618,6 +639,7 @@ impl Gfx {
             tex: DIRECT,
             win: 0,
             w: 1.0,
+            uvbox: 0,
         };
         let (a, b, c, d) = (p(0, 0), p(w, 0), p(0, h), p(w, h));
         self.push(PIPE_OPAQUE, sc, &[a, b, c, b, c, d]);

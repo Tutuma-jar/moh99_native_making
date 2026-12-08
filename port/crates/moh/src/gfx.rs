@@ -9,8 +9,9 @@
 //! Aquí se queda lo que tiene que ir deprisa o que mira el juego: las filas de la VRAM que han cambiado (`mark_rows`,
 //! para que la DLL suba solo esas) y la precisión de subpíxel. El GTE apunta en una tabla la posición exacta de cada
 //! vértice que proyecta (`note_sxy`), y al dibujar se busca por el valor entero que llegó en la primitiva
-//! (`vertex_pos`). Si no está (un vértice que no salió del GTE), se usa el entero. Cuando dos vértices dan el mismo
-//! entero, gana el último: el error es de menos de un píxel de la consola, el mismo que sin la tabla.
+//! (`polygon_pos`). Si no está (un vértice que no salió del GTE), se usa el entero. Cuando varios vértices dan el mismo
+//! entero, se elige el que se proyectó junto a los demás del polígono. Con su profundidad, la tarjeta pinta las
+//! texturas con corrección de perspectiva.
 //!
 //! `MOH_RENDER=soft` usa la ventana por software (la VRAM tal cual, como en la fase 4) y `MOH_SCALE=n` (1-8, 4 por
 //! defecto) elige la escala. Si falta la DLL o no hay GPU que valga, también la ventana por software.
@@ -199,13 +200,16 @@ pub fn init(window: &impl raw_window_handle::HasWindowHandle) {
             present: std::mem::transmute(p[9]),
             capture: std::mem::transmute(p[10]),
         });
-        PX = Box::into_raw(vec![Px { key: 0, gen: 0, x: 0.0, y: 0.0, w: 0.0 }; PX_SIZE].into_boxed_slice())
+        PX = Box::into_raw(vec![Px { key: 0, gen: 0, seq: 0, x: 0.0, y: 0.0, w: 0.0, odd: false }; PX_SIZE].into_boxed_slice())
             as *mut [Px; PX_SIZE];
         // MOH_SUBPIXEL=0: los vértices en píxeles enteros, como en la consola (tiemblan al moverse).
         PX_ON = std::env::var("MOH_SUBPIXEL").map_or(true, |v| v != "0");
-        // MOH_PERSPECTIVE=1: texturas con corrección de perspectiva (la consola las interpola en línea recta).
-        PERSPECTIVE = PX_ON && std::env::var("MOH_PERSPECTIVE").is_ok_and(|v| v != "0" && !v.is_empty());
+        // Texturas con corrección de perspectiva; MOH_PERSPECTIVE=0 las interpola en línea recta, como la consola.
+        PERSPECTIVE = PX_ON && std::env::var("MOH_PERSPECTIVE").map_or(true, |v| v != "0");
         SCALE = scale as usize;
+        if std::env::var_os("MOH_PERSP_STATS").is_some() {
+            STATS = Some([0; 12]);
+        }
     }
 }
 
@@ -316,23 +320,30 @@ pub fn mark_rows(y0: i32, y1: i32) {
 // Precisión de subpíxel: la tabla de los vértices que ha proyectado el GTE.
 
 const PX_SIZE: usize = 1 << 16;
-const PX_PROBE: usize = 8;
+const PX_PROBE: usize = 16;
+/// Candidatos que se miran por vértice.
+const PX_CANDS: usize = 4;
 
 #[derive(Clone, Copy)]
 struct Px {
     key: u32,
     gen: u32,
+    /// Orden en que el GTE lo proyectó (cuenta todas las proyecciones).
+    seq: u32,
     x: f32,
     y: f32,
-    /// Profundidad (Z en el espacio de la cámara); NaN si dos vértices de esta generación dieron el mismo SXY con
-    /// profundidades distintas (no se sabe cuál es: esos polígonos van sin corrección de perspectiva).
+    /// Profundidad (Z en el espacio de la cámara).
     w: f32,
+    /// La posición es la proyección de verdad, no la de la consola: el GTE recortó el vértice (fuera de ±1024) o la
+    /// división se desbordó (muy cerca). El entero de la primitiva no se parece a (x, y).
+    odd: bool,
 }
 
 /// En el montón (solo con la DLL): un megabyte más en el ejecutable subiría la pila por encima de los 16 MB.
 static mut PX: *mut [Px; PX_SIZE] = std::ptr::null_mut();
 /// Generación de la tabla: cambia al acabar cada `DrawOTag`; valen las entradas de esta y de la anterior.
 static mut PX_GEN: u32 = 2;
+static mut PX_SEQ: u32 = 0;
 static mut PX_ON: bool = false;
 static mut PERSPECTIVE: bool = false;
 
@@ -341,65 +352,236 @@ fn px_hash(key: u32) -> usize {
 }
 
 /// El GTE ha proyectado un vértice en `key` (SXY: x en los 16 bits bajos, y en los altos), que de verdad cae en (x, y),
-/// a la profundidad `w`.
-pub fn note_sxy(key: u32, x: f64, y: f64, w: f64) {
+/// a la profundidad `w`; `odd` si (x, y) no es lo que dio el GTE (ver `Px::odd`).
+///
+/// Otro vértice con el mismo SXY y otra profundidad no borra este: los dos quedan de candidatos, y al dibujar se elige
+/// (`polygon_pos`).
+pub fn note_sxy(key: u32, x: f64, y: f64, w: f64, odd: bool) {
     unsafe {
         if !PX_ON {
             return;
         }
         let t = &mut *PX;
         let gen = PX_GEN;
+        PX_SEQ = PX_SEQ.wrapping_add(1);
+        let w = w as f32;
+        let new = Px { key, gen, seq: PX_SEQ, x: x as f32, y: y as f32, w, odd };
         let h = px_hash(key);
-        let mut slot = h;
+        let mut free = None;
         for i in 0..PX_PROBE {
             let s = (h + i) & (PX_SIZE - 1);
             let e = &t[s];
-            if e.key == key || e.gen + 1 < gen {
-                slot = s;
-                break;
+            if e.gen + 1 < gen {
+                free.get_or_insert(s);
+            } else if e.key == key && e.odd == odd && (e.w - w).abs() <= w.abs() * (1.0 / 64.0) {
+                // El mismo vértice otra vez (o el del fotograma anterior, que no se ha movido).
+                t[s] = new;
+                return;
             }
         }
-        let mut w = w as f32;
-        let e = &t[slot];
-        if e.key == key && e.gen == gen && !(w > 0.0 && (e.w - w).abs() <= w * (1.0 / 64.0)) {
-            w = f32::NAN;
-        }
-        t[slot] = Px { key, gen, x: x as f32, y: y as f32, w };
+        t[free.unwrap_or(h)] = new;
     }
 }
 
-fn px_lookup(key: u32) -> Option<(f32, f32, f32)> {
+/// Las entradas de `key` que valen (de esta generación o de la anterior).
+fn px_lookup(key: u32, out: &mut [Px; PX_CANDS]) -> usize {
+    let mut n = 0;
     unsafe {
         if !PX_ON {
-            return None;
+            return 0;
         }
         let t = &*PX;
         let gen = PX_GEN;
         let h = px_hash(key);
         for i in 0..PX_PROBE {
             let e = &t[(h + i) & (PX_SIZE - 1)];
-            if e.key == key && e.gen + 1 >= gen {
-                return Some((e.x, e.y, e.w));
+            if e.key == key && e.gen + 1 >= gen && n < PX_CANDS {
+                out[n] = *e;
+                n += 1;
             }
         }
-        None
     }
+    n
 }
 
 fn px_next_gen() {
     unsafe { PX_GEN += 1 };
+    persp_report();
 }
 
-/// Posición de un vértice de polígono: la exacta, si el GTE la apuntó, o la entera; y su profundidad (NaN si no se
-/// sabe o no hay corrección de perspectiva).
-pub fn vertex_pos(word: u32) -> (f32, f32, f32) {
+/// De dónde sale la posición de un vértice (para `MOH_PERSP_STATS`).
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Src {
+    /// La del GTE, con su profundidad.
+    #[default]
+    Exact,
+    /// Había varios vértices con el mismo entero; elegido el que se proyectó junto a los demás del polígono.
+    Picked,
+    /// La proyección de verdad de un vértice que el GTE recortó o no supo dividir.
+    Odd,
+    /// No está en la tabla (no salió del GTE, o se perdió).
+    Missing,
+    /// Está, pero no se parece al entero de la primitiva o su profundidad no es positiva.
+    Mismatch,
+    /// Había varios candidatos y no está claro cuál es.
+    Unsure,
+}
+
+/// La posición de un vértice de polígono en la tarjeta: la exacta si el GTE la apuntó, si no la entera; y su
+/// profundidad, NaN si no se sabe (ese polígono va en línea recta, con todos sus vértices donde los pone la consola).
+#[derive(Clone, Copy, Default)]
+pub struct VPos {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub src: Src,
+}
+
+/// Las posiciones de los vértices de un polígono, por sus palabras de posición (SXY, la GPU mira 11 bits).
+///
+/// Cuando un SXY tiene varios candidatos (vértices distintos que cayeron en el mismo píxel), se eligen los que el GTE
+/// proyectó más juntos: los de un polígono salen de la misma RTPT o de proyecciones seguidas. A igualdad, los de
+/// profundidades más parecidas.
+pub fn polygon_pos(words: &[u32], out: &mut [VPos]) {
     let sx = |v: u32| (((v << 21) as i32) >> 21) as f32;
-    match px_lookup(word) {
-        // La tabla guarda lo que salió del GTE (16 bits con signo); la GPU solo mira 11: si no coinciden, el entero.
-        Some((x, y, w)) if (x - sx(word & 0xFFFF)).abs() < 1.0 && (y - sx(word >> 16)).abs() < 1.0 => {
-            (x, y, if unsafe { PERSPECTIVE } && w > 0.0 { w } else { f32::NAN })
+    let persp = unsafe { PERSPECTIVE };
+    let n = words.len();
+    let mut cands = [[Px { key: 0, gen: 0, seq: 0, x: 0.0, y: 0.0, w: 0.0, odd: false }; PX_CANDS]; 4];
+    let mut nc = [0usize; 4];
+    let mut any_multi = false;
+    for i in 0..n {
+        let int = (sx(words[i] & 0xFFFF), sx(words[i] >> 16));
+        out[i] = VPos { x: int.0, y: int.1, w: f32::NAN, src: Src::Missing };
+        let mut all = [cands[i][0]; PX_CANDS];
+        let found = px_lookup(words[i], &mut all);
+        if found == 0 {
+            continue;
         }
-        _ => (sx(word & 0xFFFF), sx(word >> 16), f32::NAN),
+        out[i].src = Src::Mismatch;
+        // La tabla guarda lo que salió del GTE (16 bits con signo); la GPU solo mira 11: si no coinciden, no vale.
+        for c in &all[..found] {
+            let near = (c.x - int.0).abs() < 1.0 && (c.y - int.1).abs() < 1.0;
+            if c.w > 0.0 && (c.odd || near) {
+                cands[i][nc[i]] = *c;
+                nc[i] += 1;
+            }
+        }
+        any_multi |= nc[i] > 1;
+    }
+    // La combinación de candidatos (uno por vértice).
+    let mut pick = [0usize; 4];
+    let mut unsure = false;
+    if any_multi {
+        let mut best = (u32::MAX, f32::MAX);
+        let mut second = u32::MAX;
+        let total: usize = (0..n).map(|i| nc[i].max(1)).product();
+        for combo in 0..total {
+            let mut c = combo;
+            let mut idx = [0usize; 4];
+            let (mut s0, mut s1, mut w0, mut w1) = (u32::MAX, 0u32, f32::MAX, 0f32);
+            for i in 0..n {
+                let k = nc[i].max(1);
+                idx[i] = c % k;
+                c /= k;
+                if nc[i] > 0 {
+                    let e = &cands[i][idx[i]];
+                    s0 = s0.min(e.seq);
+                    s1 = s1.max(e.seq);
+                    w0 = w0.min(e.w);
+                    w1 = w1.max(e.w);
+                }
+            }
+            let score = (s1.wrapping_sub(s0), w1 / w0);
+            if score.0 < best.0 || (score.0 == best.0 && score.1 < best.1) {
+                second = second.min(best.0);
+                best = score;
+                pick = idx;
+            } else {
+                second = second.min(score.0);
+            }
+        }
+        // Si otra combinación está casi igual de junta, no se sabe: si los candidatos tienen profundidades parecidas da
+        // igual, si no, en línea recta, como antes.
+        if second < best.0.saturating_mul(2) {
+            let risky = (0..n).any(|i| {
+                let ws = cands[i][..nc[i]].iter().map(|e| e.w);
+                let (lo, hi) = ws.fold((f32::MAX, 0f32), |(lo, hi), w| (lo.min(w), hi.max(w)));
+                nc[i] > 1 && hi > lo * 1.1
+            });
+            unsure = risky;
+        }
+    }
+    let mut known = true;
+    for i in 0..n {
+        if nc[i] == 0 {
+            known = false;
+            continue;
+        }
+        let e = &cands[i][pick[i]];
+        out[i] = VPos {
+            x: e.x,
+            y: e.y,
+            w: e.w,
+            src: if e.odd {
+                Src::Odd
+            } else if nc[i] > 1 {
+                Src::Picked
+            } else {
+                Src::Exact
+            },
+        };
+    }
+    // Sin corrección de perspectiva (o sin la profundidad de alguno), en línea recta, y los vértices recortados donde
+    // los pone la consola: un polígono a medias (otro de sus vértices está detrás de la cámara) no cambia de forma.
+    if unsure {
+        known = false;
+        for v in out[..n].iter_mut().filter(|v| v.src == Src::Picked) {
+            v.src = Src::Unsure;
+        }
+    }
+    if !persp || !known {
+        for i in 0..n {
+            out[i].w = f32::NAN;
+            if out[i].src == Src::Odd {
+                out[i].x = sx(words[i] & 0xFFFF);
+                out[i].y = sx(words[i] >> 16);
+            }
+        }
+    }
+}
+
+// MOH_PERSP_STATS=1: cuántos polígonos con textura van con corrección de perspectiva, y por qué no los demás.
+static mut STATS: Option<[u64; 12]> = None;
+
+/// Un polígono con textura: `src` de sus vértices (el peor manda) y su área en píxeles de la consola.
+pub fn persp_stat(vs: &[VPos], area: f32) {
+    unsafe {
+        let Some(st) = (*addr_of_mut!(STATS)).as_mut() else { return };
+        let worst = [Src::Missing, Src::Unsure, Src::Picked, Src::Odd]
+            .into_iter()
+            .position(|k| vs.iter().any(|v| v.src == k || (k == Src::Missing && v.src == Src::Mismatch)))
+            .map_or(0, |i| i + 1);
+        st[worst] += 1;
+        if area >= 256.0 {
+            st[5 + worst] += 1;
+        }
+        st[10] += vs.iter().filter(|v| v.src == Src::Odd).count() as u64;
+        st[11] += vs.iter().filter(|v| v.src == Src::Picked).count() as u64;
+    }
+}
+
+fn persp_report() {
+    unsafe {
+        let Some(st) = (*addr_of_mut!(STATS)).as_mut() else { return };
+        if PX_GEN.is_multiple_of(300) {
+            let total: u64 = st[..5].iter().sum();
+            crate::log!(
+                "persp: {total} polígonos con textura: exactos {}, falta un vértice {}, dudosos {}, elegidos entre \
+                 varios {} ({} vértices), recortados {} ({} vértices); de 256 píxeles o más: {} {} {} {} {}",
+                st[0], st[1], st[2], st[3], st[11], st[4], st[10], st[5], st[6], st[7], st[8], st[9]
+            );
+            *st = [0; 12];
+        }
     }
 }
 

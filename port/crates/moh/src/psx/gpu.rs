@@ -428,6 +428,7 @@ impl Gpu {
                 let mut hv = [crate::gfx::Vert { x: 0.0, y: 0.0, color: 0, u: 0.0, v: 0.0, w: 1.0 }; 4];
                 let mut k = 0;
                 let mut clut = 0;
+                let mut words = [0u32; 4];
                 for (vi, vx) in vs.iter_mut().enumerate().take(n) {
                     let cw = if vi == 0 || !gouraud {
                         c[0]
@@ -454,15 +455,22 @@ impl Gpu {
                             self.set_tpage(uv >> 16);
                         }
                     }
-                    let (px, py, pw) = crate::gfx::vertex_pos(xy);
-                    hv[vi] = crate::gfx::Vert {
-                        x: px + self.ox as f32,
-                        y: py + self.oy as f32,
-                        color: cw & 0xFF_FFFF,
-                        u: vx.u as f32,
-                        v: vx.v as f32,
-                        w: pw,
+                    words[vi] = xy;
+                    hv[vi] = crate::gfx::Vert { x: 0.0, y: 0.0, color: cw & 0xFF_FFFF, u: vx.u as f32, v: vx.v as f32, w: 1.0 };
+                }
+                let mut pos = [crate::gfx::VPos::default(); 4];
+                crate::gfx::polygon_pos(&words[..n], &mut pos[..n]);
+                for (h, p) in hv.iter_mut().zip(&pos).take(n) {
+                    h.x = p.x + self.ox as f32;
+                    h.y = p.y + self.oy as f32;
+                    h.w = p.w;
+                }
+                if textured {
+                    let a = |i: usize, j: usize, k: usize| {
+                        ((hv[j].x - hv[i].x) * (hv[k].y - hv[i].y) - (hv[k].x - hv[i].x) * (hv[j].y - hv[i].y)).abs() / 2.0
                     };
+                    let area = a(0, 1, 2) + if n == 4 { a(1, 2, 3) } else { 0.0 };
+                    crate::gfx::persp_stat(&pos[..n], area);
                 }
                 // Corrección de perspectiva solo si se sabe la profundidad de todos sus vértices.
                 if hv[..n].iter().any(|v| v.w.is_nan()) {
