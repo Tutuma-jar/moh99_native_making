@@ -98,6 +98,15 @@ void Level_SetState(s32 what, s32 val) {
 }
 #endif
 
+/* Cuando el guion lo lanza un mensaje directo de un objeto (un disparo que toca un prop), no hay disparador y `ent`
+   es NULL: el original lee igualmente `ent->def` (en la PS1, la palabra de la dirección 4 de la memoria baja: no
+   falla). Explosion_Create solo usa ese def cuando no hay objeto, y con objeto no lo mira. */
+#ifdef PORT
+#define SPAWN_ENT_DEF(e) ((e) != NULL ? (e)->def : NULL)
+#else
+#define SPAWN_ENT_DEF(e) ((e)->def)
+#endif
+
 /* Efecto de guion por clase: explosiones, restos, humo y destello en el objeto o en un punto. */
 void SpawnEffect(Obj *obj, Entity *ent, s32 kind) {
     Vec3 *vec;
@@ -121,7 +130,7 @@ void SpawnEffect(Obj *obj, Entity *ent, s32 kind) {
     switch (kind) {
     case 0:
     case 5:
-        Explosion_Create(obj, 4, 4, 0x3C, 0x10000, 0x1000, 0x40000, 7, ent->def);
+        Explosion_Create(obj, 4, 4, 0x3C, 0x10000, 0x1000, 0x40000, 7, SPAWN_ENT_DEF(ent));
         Debris_Create(vec, 5, ((rand() * 5) >> 0xF) + 0xF, 0x28, 0x19, 0x50, 0x1E, 0x3FF, 0x3F, 0x3E0, 0xFF, 1,
                       0x17FFF, 0, 0);
         if (kind == 0) {
@@ -154,7 +163,7 @@ void SpawnEffect(Obj *obj, Entity *ent, s32 kind) {
                       0x17FFF, 0, 0);
         return;
     case 4:
-        obj2 = Explosion_Create(obj, 0x12, 0x1E, 0x320, 0x40000, 0x5000, 0x140000, 3, ent->def);
+        obj2 = Explosion_Create(obj, 0x12, 0x1E, 0x320, 0x40000, 0x5000, 0x140000, 3, SPAWN_ENT_DEF(ent));
         if (obj2 != NULL) {
             obj2->collideMask = OBJ_ENEMY | OBJ_DOG | OBJ_PROP | OBJ_SCENE | OBJ_GRENADE | OBJ_TARGET;
         }
@@ -163,7 +172,7 @@ void SpawnEffect(Obj *obj, Entity *ent, s32 kind) {
         return;
     case 7:
     case 8:
-        Explosion_Create(obj, 6, 0xA, 0xF, 0x3000, 0x200, 0x20000, 5, ent->def);
+        Explosion_Create(obj, 6, 0xA, 0xF, 0x3000, 0x200, 0x20000, 5, SPAWN_ENT_DEF(ent));
         count2 = ((rand() * 3) >> 0xF) + 2;
         Debris_Create(vec, 1, count2, 0x1E, 0x19, 0xF, 0x64, 0x3F4, 0xE0, 0x3E0, 0xFE, 0xF, 0x10000, 1,
                       (inl_Rand(4)) + 6);
