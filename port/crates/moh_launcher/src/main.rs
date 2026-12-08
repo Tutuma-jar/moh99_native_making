@@ -1,7 +1,9 @@
 //! El lanzador de la carpeta portátil (tools/portable.ps1): elige cómo jugar y arranca `moh.exe`, que está a su lado,
 //! con las variables de entorno de port/README.md. Recuerda lo elegido en `lanzador.ini`, junto a él.
 //!
-//! - En un PC: uno o dos jugadores (el segundo con su mando o sus teclas).
+//! - Jugar (`MOH_MENU=1`): el juego abre su menú (port/crates/moh/src/menu.rs): la campaña, uno o dos jugadores en
+//!   este PC, o jugar en red con la lista de partidas, crear una o unirse con un código o una dirección.
+//! - Lo mismo que el menú, desde aquí (lo de antes del menú; sigue sirviendo para un acceso directo con `--jugar`):
 //! - Crear partida en red (`MOH_HOST`, con `MOH_LOBBY=1`): este PC es el jugador 1 y espera en un puerto; el lanzador
 //!   enseña su IP. Al unirse el otro, los dos pasan a la sala de espera (port/crates/moh/src/lobby.rs) y cada uno ve su
 //!   vista a pantalla completa.
@@ -19,6 +21,7 @@ use std::process::{Child, Command};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use moh_relay::netif::{self, Iface};
 use moh_relay::proto::{self, LanGame, RoomInfo};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -158,15 +161,6 @@ impl Settings {
     }
 }
 
-/// La IP de este PC en la red local: la de la interfaz por la que saldría un paquete a Internet (`connect` en UDP no
-/// manda nada, solo elige la ruta).
-fn local_ip() -> Option<String> {
-    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    s.connect("192.0.2.1:9").ok()?;
-    let ip = s.local_addr().ok()?.ip();
-    (!ip.is_unspecified()).then(|| ip.to_string())
-}
-
 /// La imagen del disco que usará el juego: la elegida o el primer `.bin` de la carpeta (como hace moh.exe).
 fn find_disc(dir: &Path, chosen: &str) -> Option<PathBuf> {
     if !chosen.is_empty() {
@@ -189,7 +183,6 @@ struct App {
     /// Lo último que ha dicho moh.log de la red mientras el juego está en marcha, o cómo acabó.
     status: String,
     status_bad: bool,
-    ip: Option<String>,
     /// El código de la sala en el servidor, cuando este PC la ha creado.
     room: Option<String>,
     search: Arc<Mutex<Search>>,
@@ -203,6 +196,8 @@ struct Search {
     lan: Vec<LanGame>,
     relay: Option<Result<(String, Vec<RoomInfo>), String>>,
     done_for: Option<Want>,
+    /// Las redes de este PC (las pide el hilo al empezar; tarda un segundo).
+    ifaces: Option<Vec<Iface>>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -212,7 +207,10 @@ enum Want {
 }
 
 /// Busca cada dos segundos lo que pida la ventana.
-fn searcher(search: Arc<Mutex<Search>>, ip: Option<std::net::Ipv4Addr>) {
+fn searcher(search: Arc<Mutex<Search>>) {
+    let ifaces = netif::list();
+    let nets: Vec<std::net::Ipv4Addr> = netif::reachable(&ifaces).map(Iface::broadcast).collect();
+    search.lock().unwrap().ifaces = Some(ifaces);
     loop {
         let want = search.lock().unwrap().want.clone();
         match want.clone() {
@@ -221,7 +219,7 @@ fn searcher(search: Arc<Mutex<Search>>, ip: Option<std::net::Ipv4Addr>) {
                 continue;
             }
             Some(Want::Lan) => {
-                let found = proto::lan_search(ip, Duration::from_millis(700));
+                let found = proto::lan_search(&nets, Duration::from_millis(700));
                 let mut s = search.lock().unwrap();
                 s.lan = found;
                 s.done_for = want;
@@ -289,7 +287,9 @@ impl App {
             cmd.env("MOH_RELAY", s.relay_addr.trim());
         }
         match s.mode {
-            Mode::Local => {}
+            Mode::Local => {
+                cmd.env("MOH_MENU", "1");
+            }
             Mode::Host => {
                 // La sala de espera: la partida se elige allí y se vuelve a ella al acabar.
                 // Retardo 0: automático (el juego mide la red al empezar).
@@ -413,7 +413,10 @@ impl App {
             egui::Grid::new("lan").num_columns(3).striped(true).show(ui, |ui| {
                 for g in &s.lan {
                     ui.label(&g.name);
-                    ui.monospace(g.addr.to_string());
+                    ui.monospace(g.addr.to_string()).on_hover_text(match &s.ifaces {
+                        Some(i) => format!("Por {}", netif::source(i, g.addr.ip())),
+                        None => String::new(),
+                    });
                     if ui.button("Entrar").clicked() {
                         pick = Some(g.addr);
                     }
@@ -503,12 +506,15 @@ impl eframe::App for App {
                 ui.group(|ui| {
                     ui.set_width(ui.available_width());
                     ui.strong("Cómo jugar");
-                    ui.radio_value(&mut self.s.mode, Mode::Local, "En este PC (uno o dos jugadores)");
-                    ui.radio_value(&mut self.s.mode, Mode::Host, "Crear partida en red (eres el jugador 1)");
-                    ui.radio_value(&mut self.s.mode, Mode::Join, "Unirse a una partida en red (jugador 2)");
+                    ui.radio_value(&mut self.s.mode, Mode::Local, "Jugar (el menú del juego: campaña o en red)");
+                    ui.radio_value(&mut self.s.mode, Mode::Host, "Crear partida en red desde aquí (jugador 1)");
+                    ui.radio_value(&mut self.s.mode, Mode::Join, "Unirse a una partida en red desde aquí (jugador 2)");
                     ui.add_space(4.0);
                     match self.s.mode {
                         Mode::Local => {
+                            ui.label(
+                                "Al abrirse, el juego pregunta: la campaña (el juego original, también para dos en este                                  PC) o jugar en red, con la lista de partidas, crear una o unirse con un código o una                                  dirección.",
+                            );
                             ui.label("El jugador 2 usa el segundo mando, o las teclas I J K L, N, M, H, U, Y.");
                         }
                         Mode::Host => {
@@ -530,12 +536,28 @@ impl eframe::App for App {
                                     ui.label("Puerto:");
                                     ui.add(egui::TextEdit::singleline(&mut self.s.host_port).desired_width(80.0));
                                     ui.end_row();
-                                    ui.label("Tu IP en la red local:");
-                                    ui.horizontal(|ui| {
-                                        let ip = self.ip.clone().unwrap_or_else(|| "?".into());
-                                        ui.monospace(&ip);
-                                        if ui.small_button("Copiar").clicked() {
-                                            ctx.copy_text(format!("{ip}:{}", self.s.host_port.trim()));
+                                    ui.label("Tus direcciones:");
+                                    ui.vertical(|ui| {
+                                        let ifaces = self.search.lock().unwrap().ifaces.clone();
+                                        match ifaces {
+                                            None => {
+                                                ui.label("Mirando las redes de este PC…");
+                                            }
+                                            Some(i) if netif::reachable(&i).next().is_none() => {
+                                                ui.label("Este PC no está en ninguna red.");
+                                            }
+                                            Some(i) => {
+                                                for f in netif::reachable(&i) {
+                                                    ui.horizontal(|ui| {
+                                                        let a = format!("{}:{}", f.ip, self.s.host_port.trim());
+                                                        ui.monospace(&a);
+                                                        ui.label(f.label());
+                                                        if ui.small_button("Copiar").clicked() {
+                                                            ctx.copy_text(a);
+                                                        }
+                                                    });
+                                                }
+                                            }
                                         }
                                     });
                                     ui.end_row();
@@ -743,14 +765,12 @@ fn room_code(line: &str) -> Option<&str> {
 fn main() -> eframe::Result {
     let dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
     let s = Settings::load(&dir.join("lanzador.ini"));
-    let ip = local_ip();
     let search: Arc<Mutex<Search>> = Arc::default();
     {
         let search = search.clone();
-        let ip4 = ip.as_ref().and_then(|i| i.parse().ok());
-        std::thread::spawn(move || searcher(search, ip4));
+        std::thread::spawn(move || searcher(search));
     }
-    let mut app = App { dir, s, child: None, status: String::new(), status_bad: false, ip, room: None, search };
+    let mut app = App { dir, s, child: None, status: String::new(), status_bad: false, room: None, search };
     if std::env::args().any(|a| a == "--jugar") {
         app.launch();
     }

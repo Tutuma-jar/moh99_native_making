@@ -16,6 +16,7 @@
 use eframe::egui;
 use moh_relay::config::{self, Config};
 use moh_relay::server::{self, RoomStatus, Server};
+use moh_relay::netif::{self, Iface};
 use moh_relay::upnp;
 use std::collections::VecDeque;
 use std::net::SocketAddr;
@@ -61,7 +62,8 @@ struct App {
     log: Arc<Mutex<VecDeque<String>>>,
     router: Arc<Mutex<Router>>,
     firewall: Arc<Mutex<Firewall>>,
-    local_ip: Option<String>,
+    /// Las redes de este PC (se piden en otro hilo; tarda un segundo).
+    ifaces: Arc<Mutex<Option<Vec<Iface>>>>,
     rooms: Vec<RoomStatus>,
     rooms_at: Instant,
 }
@@ -70,14 +72,6 @@ fn stamp() -> String {
     let t = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     // La hora local no está en std: la del registro va en UTC, como la de moh_relay.
     format!("{:02}:{:02}:{:02}", t / 3600 % 24, t / 60 % 60, t % 60)
-}
-
-/// La IP de este PC en la red local (la de la interfaz que sale hacia fuera; no manda nada).
-fn local_ip() -> Option<String> {
-    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    s.connect("192.0.2.1:9").ok()?;
-    let ip = s.local_addr().ok()?.ip();
-    (!ip.is_unspecified()).then(|| ip.to_string())
 }
 
 /// Base64 (para pasar un guion a PowerShell sin pelearse con las comillas).
@@ -206,7 +200,7 @@ impl App {
                 status: format!(
                     "Sin abrir el router: para jugar por Internet, abre el puerto {port} (TCP y UDP) en tu router hacia \
                      este PC ({}).",
-                    self.local_ip.clone().unwrap_or_else(|| "?".into())
+                    netif::default_ip().map_or_else(|| "?".into(), |ip| ip.to_string())
                 ),
                 ..Router::default()
             };
@@ -364,13 +358,23 @@ impl eframe::App for App {
                         if let Some(p) = &r.public {
                             copy_row(ui, "Por Internet:", p);
                         }
-                        if let Some(ip) = &self.local_ip {
-                            copy_row(ui, "En tu red local:", &format!("{ip}:{}", self.cfg.port));
+                        match self.ifaces.lock().unwrap().as_ref() {
+                            None => {
+                                ui.label("Redes:");
+                                ui.label("mirando las de este PC…");
+                                ui.end_row();
+                            }
+                            Some(i) => {
+                                for f in netif::reachable(i) {
+                                    copy_row(ui, &format!("{}:", f.label()), &format!("{}:{}", f.ip, self.cfg.port));
+                                }
+                            }
                         }
                     });
                     ui.label(
-                        "En el lanzador: «Por un servidor de partidas» y esta dirección. Los de tu misma red, la de \
-                         la red local.",
+                        "En el juego («Jugar en red») o en el lanzador, la dirección de la red que compartas con el \
+                         otro: la de tu red local si está en tu casa, la de la VPN (Radmin, ZeroTier…) si estáis en la \
+                         misma, la de Internet si no.",
                     );
                     if !r.status.is_empty() {
                         if r.bad {
@@ -468,11 +472,15 @@ fn main() -> eframe::Result {
         log: Arc::default(),
         router: Arc::default(),
         firewall: Arc::new(Mutex::new(Firewall::Checking)),
-        local_ip: local_ip(),
+        ifaces: Arc::default(),
         rooms: Vec::new(),
         rooms_at: Instant::now(),
     };
     app.check_firewall();
+    {
+        let ifaces = app.ifaces.clone();
+        std::thread::spawn(move || *ifaces.lock().unwrap() = Some(netif::list()));
+    }
     if app.cfg.start || std::env::args().any(|a| a == "--encender") {
         app.start();
     }

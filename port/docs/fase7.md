@@ -128,6 +128,16 @@ Lo que impide hoy llegar a eso:
      partidas.
      Falta: entrar a mitad de partida (mandar un savestate al que llega: con 2 jugadores solo sirve para volver tras
      un corte, así que va con el paso 7) y probar en dos PCs de verdad.
+   - **Hecho, la cuarta parte** (2026-12-07): jugar en red desde el juego, como uno de hoy:
+     - el menú del motor al arrancar (`src/menu.rs`, con los gráficos de la sala): la campaña (el juego original) o
+       jugar en red, con la lista de partidas (red local, VPN y servidor), crear partida (directa o en el servidor) y
+       unirse con código o dirección; escribe con el teclado (`MOH_TYPE` para las pruebas) y vuelve al menú si el otro
+       se va;
+     - los saludos de net.rs devuelven el error en vez de cerrar el juego, y el anfitrión puede cancelar la espera;
+     - las direcciones de este PC con el adaptador del que salen y si es la red local o una VPN
+       (`moh_relay::netif`, `GetAdaptersAddresses`), en el menú, el lanzador y la ventana del servidor; la búsqueda en
+       la red local pregunta en cada una (así encuentra las partidas de Radmin).
+     Probado con dos procesos: directa elegida en la lista y por el servidor; grabaciones iguales.
 5. **Capa de plataforma y build wasm32:**
    - elegir las funciones al enlazar en vez de los `jmp` de graft.rs;
    - prefijos en compilación en vez de objcopy;

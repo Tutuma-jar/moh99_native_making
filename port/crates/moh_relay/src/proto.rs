@@ -258,9 +258,9 @@ pub fn lan_reply(port: u16, name: &str) -> Vec<u8> {
 }
 
 /// Pregunta a toda la red local (y a este PC) qué partidas esperan a alguien; junta lo que contesta en `wait`.
-/// `local_ip`: la de este PC, para preguntar también a su subred (x.y.z.255), por si la difusión general sale por otra
-/// interfaz.
-pub fn lan_search(local_ip: Option<std::net::Ipv4Addr>, wait: Duration) -> Vec<LanGame> {
+/// `nets`: las direcciones de difusión de las redes de este PC (`netif::Iface::broadcast`), para preguntar en cada una
+/// (la difusión general sale solo por una interfaz; así también llega por la VPN).
+pub fn lan_search(nets: &[std::net::Ipv4Addr], wait: Duration) -> Vec<LanGame> {
     let Ok(sock) = UdpSocket::bind(("0.0.0.0", 0)) else { return Vec::new() };
     let _ = sock.set_broadcast(true);
     let _ = sock.set_read_timeout(Some(Duration::from_millis(50)));
@@ -268,10 +268,7 @@ pub fn lan_search(local_ip: Option<std::net::Ipv4Addr>, wait: Duration) -> Vec<L
     q.extend_from_slice(&LAN_VERSION.to_le_bytes());
     let mut targets: Vec<SocketAddr> =
         vec![SocketAddr::from(([255, 255, 255, 255], LAN_PORT)), SocketAddr::from(([127, 0, 0, 1], LAN_PORT))];
-    if let Some(ip) = local_ip {
-        let o = ip.octets();
-        targets.push(SocketAddr::from(([o[0], o[1], o[2], 255], LAN_PORT)));
-    }
+    targets.extend(nets.iter().map(|b| SocketAddr::new((*b).into(), LAN_PORT)));
     for t in &targets {
         let _ = sock.send_to(&q, t);
     }

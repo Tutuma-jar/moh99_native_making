@@ -18,6 +18,7 @@ mod graft;
 mod link;
 mod lan;
 mod lobby;
+mod menu;
 mod mouse;
 mod net;
 mod overlay;
@@ -38,8 +39,12 @@ extern "C" {
 #[no_mangle]
 pub extern "C" fn moh_engine_main() {
     psx::log::init();
-    net::init();
-    replay::init();
+    // Con el menú (menu.rs), la red y la grabación esperan a lo que se elija en él, con la ventana ya abierta.
+    let menu = menu::wanted();
+    if !menu {
+        net::init();
+        replay::init();
+    }
     crash::init();
     log!("moh: arranque ({} funciones del SDK aún son stubs)", psx::stubs::MISSING_FUNCS);
     if !psx::stubs::MISSING_DATA.is_empty() {
@@ -50,6 +55,10 @@ pub extern "C" fn moh_engine_main() {
     video::init();
     sony::init();
     audio::init();
+    if menu {
+        menu::run();
+        replay::init();
+    }
     net::wait_peer();
     net::start();
     unsafe { run_game() };

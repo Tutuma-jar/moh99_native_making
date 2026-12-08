@@ -110,6 +110,26 @@ El modo de dos jugadores, con cada jugador en su PC y su vista a pantalla comple
 los dos PCs ejecutan la misma partida entera, desde el arranque, con los mismos mandos en cada retrazado (*lockstep*), así que el juego tiene que hacer
 exactamente lo mismo en los dos (lo que comprueban las grabaciones, arriba).
 
+**Desde el menú del juego** (`src/menu.rs`), sin lanzador ni variables: al abrir `moh.exe` (sin `MOH_HOST`,
+`MOH_JOIN` ni las de las pruebas; `MOH_MENU=1` lo fuerza y `MOH_MENU=0` lo quita) sale un menú con los gráficos del
+disco: **campaña** (el juego original con sus menús, también para dos en un PC), **jugar en red** o salir. En red:
+
+- La **lista de partidas**: las que esperan en la red local o en una VPN (Radmin, ZeroTier, Hamachi…; se pregunta en
+  cada red de este PC), con la red por la que llega cada una, y las salas públicas del servidor de partidas, si se ha
+  puesto uno (su dirección se escribe en la misma pantalla). Intro o X sobre una, y se entra.
+- **Crear partida**: nombre, directa (puerto 7777) o en el servidor (pública o privada), y rollback. Mientras espera,
+  una directa enseña las direcciones de este PC, cada una con su red («Ethernet (red local)», «Radmin VPN (VPN)»), y
+  una del servidor, su código. Escape la cancela.
+- **Unirse con código o dirección**: un código de cuatro letras (una sala del servidor) o una IP (`192.168.1.20`, con
+  el puerto 7777, o `ip:puerto`).
+- Lo elegido se guarda en `red.ini`, junto a `moh.exe`. Si algo falla (no contesta, otra versión…), se dice abajo y se
+  sigue en el menú; si en la partida el otro se va, el juego se vuelve a abrir en el menú diciendo por qué.
+- En los campos de texto se escribe sin más (Z y X son letras ahí); Intro acepta y Escape vuelve atrás. Para probarlo
+  sin manos: `MOH_INPUT` y `MOH_TYPE=60:texto;200:otro` (escribe en esos fotogramas); `MOH_BIND=127.0.0.1` hace que una
+  partida directa escuche solo ahí (para que Windows no pregunte por el cortafuegos en las pruebas).
+
+Con variables de entorno, como antes:
+
 ```powershell
 $env:MOH_HOST=7777; $env:MOH_LOBBY=1; .\target\i686-pc-windows-msvc\release\moh.exe  # el anfitrión: jugador 1
 $env:MOH_JOIN="192.168.1.20:7777"; .\target\i686-pc-windows-msvc\release\moh.exe     # el otro: jugador 2
@@ -213,9 +233,12 @@ $env:MOH_JOIN="192.168.1.20:7777"; .\target\i686-pc-windows-msvc\release\moh.exe
     directo (UDP y TCP) y el del servidor. El protocolo, compartido por el juego, el lanzador y el servidor, está en
     `crates/moh_relay/src/proto.rs`; sus mensajes son los mismos que irán por WebSocket para jugar en el navegador.
 - **En la red local, sin escribir la IP:** mientras el anfitrión espera (conexión directa), contesta a las búsquedas
-  que llegan por UDP al puerto 7778 (`src/lan.rs`), y el lanzador del otro PC enseña las partidas de la red para
-  entrar con un clic. Va por pregunta y respuesta para que el cortafuegos no pregunte por el lanzador. `MOH_NAME`
-  cambia el nombre que se ve (si no, el del PC) y `MOH_LAN=0` no contesta.
+  que llegan por UDP al puerto 7778 (`src/lan.rs`), y el menú o el lanzador del otro PC enseñan las partidas de la red
+  para entrar con un clic. Va por pregunta y respuesta para que el cortafuegos no pregunte por el lanzador. `MOH_NAME`
+  cambia el nombre que se ve (si no, el del PC) y `MOH_LAN=0` no contesta. La búsqueda pregunta en cada red de este PC
+  (`crates/moh_relay/src/netif.rs`, con `GetAdaptersAddresses`), así que también encuentra las partidas de una VPN
+  como Radmin; cada dirección lleva el nombre de su adaptador y si es la red local, una VPN o una red virtual de
+  Windows (estas no se enseñan). `moh_relay --redes` las lista.
 
 ## Carpeta portátil
 
@@ -232,7 +255,8 @@ Compila en release antes de copiar (con `-SinCompilar`, no); `-ConDisco` copia t
 `.bin` en la carpeta a mano o elígelo en el lanzador) y `-Zip` deja además `port\dist\MedalOfHonor.zip`. `moh.exe`
 busca el disco primero junto a sí mismo.
 
-El lanzador (`crates/moh_launcher`, con egui) elige cómo jugar: en un PC, crear partida en red (enseña la IP local
+El lanzador (`crates/moh_launcher`, con egui) elige cómo jugar: «Jugar» abre el juego en su menú (arriba, «Jugar en
+red»), y lo de antes del menú sigue ahí: crear partida en red (enseña la IP local
 de este PC y deja elegir el puerto, el retardo, automático por defecto, y el rollback) o unirse (la IP y el puerto del
 otro, o la partida de la lista de las que hay en la red local); o, en los dos casos, por un servidor de partidas
 (su dirección; el anfitrión pone nombre a su partida, o la hace privada, y el otro la elige en la lista del servidor o

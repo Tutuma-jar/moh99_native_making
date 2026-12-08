@@ -5,6 +5,7 @@
 //! - `crates/moh_server`: el mismo servidor con su ventana, para ponerlo en marcha en un PC de casa.
 
 pub mod config;
+pub mod netif;
 pub mod proto;
 pub mod server;
 pub mod upnp;

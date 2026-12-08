@@ -36,6 +36,12 @@ fn check_router() -> ! {
 }
 
 fn main() {
+    if std::env::args().any(|a| a == "--redes") {
+        for i in moh_relay::netif::list() {
+            println!("{:<16} /{:<3} {}", i.ip, i.prefix, i.label());
+        }
+        return;
+    }
     if std::env::args().any(|a| a == "--router") {
         check_router();
     }

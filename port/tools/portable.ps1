@@ -66,9 +66,21 @@ $leeme = @'
 Medal of Honor (PS1), puerto nativo para Windows
 ================================================
 
-Abre «Medal of Honor.exe»: es el lanzador. Elige cómo jugar y pulsa Jugar.
+Abre «Medal of Honor.exe»: es el lanzador. Elige las opciones y pulsa Jugar (también puedes abrir moh.exe).
 
-- En este PC: uno o dos jugadores (el segundo, con el segundo mando o las teclas I J K L, N, M, H, U, Y).
+El juego empieza con su menú:
+- Campaña: el juego original, con sus menús. También para dos en este PC (el segundo, con el segundo mando o las
+  teclas I J K L, N, M, H, U, Y).
+- Jugar en red, como un juego de hoy, sin tocar el lanzador:
+  - La lista de partidas: las que esperan en tu red o en tu VPN (Radmin, ZeroTier…), con la red por la que llegan,
+    y las del servidor de partidas, si pones uno (su dirección, en la misma pantalla). Intro sobre una y entras.
+  - Crear partida: directa (los demás la ven en su lista, o escriben una de las direcciones que enseña, cada una con
+    su red: la de casa o la de la VPN) o en el servidor (con un código de cuatro letras). Escape la cancela.
+  - Unirse con código o dirección: el código de una sala del servidor, o la IP del otro (192.168.1.20 o ip:puerto).
+  Si el otro se va, el juego vuelve al menú. Lo elegido se guarda en red.ini.
+  En los campos de texto se escribe sin más; Intro acepta y Escape vuelve atrás.
+
+Lo mismo se puede hacer desde el lanzador, como antes:
 - Crear partida en red: eres el jugador 1. Dale al otro la IP que enseña el lanzador y el puerto (7777).
   Por Internet, el otro usa tu IP pública y tienes que abrir el puerto, en TCP y UDP, en tu router.
   Si Windows pregunta si dejas pasar al juego por el cortafuegos, di que sí.

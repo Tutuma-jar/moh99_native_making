@@ -12,6 +12,83 @@
 use crate::psx::pad::btn;
 use minifb::{Key, KeyRepeat, ScaleMode, Window, WindowOptions};
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+/// El menú del motor (menu.rs) está en pantalla: Escape vuelve atrás en vez de cerrar.
+static MENU: AtomicBool = AtomicBool::new(false);
+/// Lo que se ha escrito en la ventana (para los campos de texto del menú).
+static TYPED: Mutex<Vec<char>> = Mutex::new(Vec::new());
+
+struct Typing;
+
+impl minifb::InputCallback for Typing {
+    fn add_char(&mut self, c: u32) {
+        if let Some(c) = char::from_u32(c).filter(|c| !c.is_control()) {
+            let mut t = TYPED.lock().unwrap();
+            if t.len() < 64 {
+                t.push(c);
+            }
+        }
+    }
+}
+
+/// Lo que lee el menú en cada fotograma.
+pub struct MenuInput {
+    /// Los botones del puerto 1 (teclado, mando y MOH_INPUT).
+    pub buttons: u16,
+    /// Lo escrito (con MOH_TYPE en las pruebas).
+    pub typed: Vec<char>,
+    /// Escape y Retroceso (este con repetición).
+    pub esc: bool,
+    pub backspace: bool,
+}
+
+pub fn set_menu(on: bool) {
+    MENU.store(on, Ordering::Relaxed);
+    TYPED.lock().unwrap().clear();
+}
+
+/// `MOH_TYPE=60:hola;200:1.2.3.4` escribe ese texto en esos fotogramas (para probar el menú sin manos).
+fn type_script() -> Vec<(u64, String)> {
+    std::env::var("MOH_TYPE")
+        .ok()
+        .map(|v| {
+            v.split(';')
+                .filter_map(|it| {
+                    let (f, t) = it.split_once(':')?;
+                    Some((f.trim().parse().ok()?, t.to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Como `present_screen`, para el menú: enseña `rect` de la VRAM y devuelve lo pulsado y lo escrito.
+pub fn menu_frame(rect: (i32, i32, i32, i32)) -> MenuInput {
+    WINDOW.with(|cell| {
+        let mut cell = cell.borrow_mut();
+        let Some(st) = cell.as_mut() else {
+            return MenuInput { buttons: 0, typed: Vec::new(), esc: false, backspace: false };
+        };
+        let d = crate::psx::gpu::Display { x: rect.0, y: rect.1, w: rect.2, h: rect.3, rgb24: false, enabled: true };
+        show(st, Some(d));
+        let buttons = local_buttons(st, 0) as u16;
+        let mut typed = std::mem::take(&mut *TYPED.lock().unwrap());
+        for (f, t) in &st.typing {
+            if *f == st.frame {
+                typed.extend(t.chars());
+            }
+        }
+        let w = &st.window;
+        MenuInput {
+            buttons,
+            typed,
+            esc: w.is_key_pressed(Key::Escape, KeyRepeat::No),
+            backspace: w.is_key_pressed(Key::Backspace, KeyRepeat::Yes),
+        }
+    })
+}
 
 pub const VRAM_W: usize = 1024;
 pub const VRAM_H: usize = 512;
@@ -36,6 +113,8 @@ struct State {
     gamepad_probe: u64,
     /// Hay mando de Windows en el puerto 1 / 2.
     gamepads: [bool; 2],
+    /// MOH_TYPE: (fotograma, texto).
+    typing: Vec<(u64, String)>,
 }
 
 fn button(name: &str) -> Option<u16> {
@@ -211,6 +290,7 @@ pub fn init() {
     )
     .expect("no puedo abrir la ventana");
     w.set_target_fps(0);
+    w.set_input_callback(Box::new(Typing));
     if hidden {
         hide_window(&w);
     }
@@ -227,6 +307,7 @@ pub fn init() {
         xinput: [false; 2],
         gamepad_probe: 0,
         gamepads: [false; 2],
+        typing: type_script(),
     };
     WINDOW.with(|cell| *cell.borrow_mut() = Some(state));
 }
@@ -275,7 +356,8 @@ fn show(st: &mut State, over: Option<crate::psx::gpu::Display>) {
     {
         let w = &mut st.window;
         // Con el modo ratón en una misión, Esc pausa (mouse.rs).
-        if !w.is_open() || (w.is_key_down(Key::Escape) && !crate::mouse::active()) {
+        let esc_quits = !crate::mouse::active() && !MENU.load(Ordering::Relaxed);
+        if !w.is_open() || (w.is_key_down(Key::Escape) && esc_quits) {
             crate::log!("ventana cerrada");
             crate::net::bye();
             std::process::exit(0);

@@ -162,9 +162,26 @@ struct Net {
     rb_time: Duration,
 }
 
+/// Lo que deja el saludo: la conexión con el otro PC, el retardo, la ficha de la partida y, en el que se une, la
+/// bienvenida del anfitrión (su entorno y su tarjeta), que se aplica al empezar (`begin`), no antes: el menú
+/// (menu.rs) puede dejar a medias un saludo y empezar otro.
+pub struct Joined {
+    link: Box<dyn Link>,
+    delay: u32,
+    token: u64,
+    welcome: Option<Welcome>,
+}
+
+struct Welcome {
+    env: Vec<(String, String)>,
+    card: Vec<u8>,
+}
+
+type Handshake = Result<Joined, String>;
 /// El saludo del anfitrión, que se hace en otro hilo mientras la ventana enseña la sala de espera (`wait_peer`).
-type Handshake = (Box<dyn Link>, u32, u64);
 static mut PENDING: Option<(std::sync::mpsc::Receiver<Handshake>, String)> = None;
+/// Para los saludos que no se cancelan (sin menú).
+static NEVER: AtomicBool = AtomicBool::new(false);
 
 static mut NET: Option<Net> = None;
 static CARD: OnceLock<Vec<u8>> = OnceLock::new();
@@ -255,7 +272,7 @@ pub fn init() {
                         if env_flag("MOH_ROOM_PRIVATE") { ", privada" } else { "" }
                     );
                     std::thread::spawn(move || {
-                        let _ = tx.send(relay_host_handshake(link));
+                        let _ = tx.send(relay_host_handshake(link, &NEVER));
                     });
                     format!("sala {code}")
                 }
@@ -269,7 +286,7 @@ pub fn init() {
                             .unwrap_or_else(|_| fail(&format!("MOH_HOST: «{v}» no es un puerto ni ip:puerto"))),
                     };
                     std::thread::spawn(move || {
-                        let _ = tx.send(host_handshake(bind));
+                        let _ = tx.send(host_handshake(bind, &NEVER));
                     });
                     local_ip()
                 }
@@ -277,11 +294,11 @@ pub fn init() {
             unsafe { PENDING = Some((rx, shown)) };
         }
         (None, Some(addr)) => {
-            let (link, d, t) = match relay {
+            let j = match relay {
                 Some(r) => relay_join_handshake(&r, &addr),
-                None => join_handshake(&addr),
+                None => join_handshake(&addr, Duration::from_secs(60)),
             };
-            connect(link, 1, d, t);
+            begin(j.unwrap_or_else(|e| fail(&e)), 1);
         }
         _ => fail("MOH_HOST y MOH_JOIN a la vez"),
     }
@@ -308,7 +325,7 @@ pub fn wait_peer() {
     WAITING.store(true, Ordering::Relaxed);
     let hs = loop {
         match rx.try_recv() {
-            Ok(h) => break h,
+            Ok(h) => break h.unwrap_or_else(|e| fail(&e)),
             Err(std::sync::mpsc::TryRecvError::Empty) => crate::lobby::waiting_frame(&me),
             Err(_) => fail("el saludo se ha cortado"),
         }
@@ -316,12 +333,23 @@ pub fn wait_peer() {
     crate::lobby::waiting_end();
     WAITING.store(false, Ordering::Relaxed);
     crate::clock::forgive(t0.elapsed());
-    let (link, d, t) = hs;
-    connect(link, 0, d, t);
+    begin(hs, 0);
 }
 
-/// Ya hay alguien al otro lado.
-fn connect(link: Box<dyn Link>, player: usize, delay: u32, token: u64) {
+/// Ya hay alguien al otro lado: se juega en red. `player`: 0 el anfitrión, 1 el que se une.
+pub fn begin(j: Joined, player: usize) {
+    let Joined { link, delay, token, welcome } = j;
+    if let Some(w) = welcome {
+        // El entorno del anfitrión: lo que cambia lo que hace el juego tiene que ser igual en los dos.
+        for k in crate::replay::ENV {
+            std::env::remove_var(k);
+        }
+        for (k, v) in &w.env {
+            std::env::set_var(k, v);
+        }
+        crate::log!("red: entorno del anfitrión {:?}; su tarjeta, solo en memoria", w.env);
+        let _ = CARD.set(w.card);
+    }
     // 0: el anfitrión lo mide al arrancar (`start`); hasta entonces, el mínimo.
     let fixed_delay = (player == 0 && delay > 0).then_some(delay);
     let delay = if delay == 0 { MIN_DELAY } else { delay };
@@ -451,11 +479,10 @@ fn welcome(delay: u32) -> (Vec<u8>, u64) {
     (w, token)
 }
 
-/// En el que se une: la respuesta del anfitrión (`from`, para los mensajes). Pone su entorno y su tarjeta; devuelve el
-/// retardo y la ficha.
-fn on_welcome(reply: &[u8], from: &str) -> (u32, u64) {
+/// En el que se une: la respuesta del anfitrión (`from`, para los mensajes): el retardo, la ficha y su bienvenida.
+fn on_welcome(reply: &[u8], from: &str) -> Result<(u32, u64, Welcome), String> {
     if reply.first() == Some(&b'R') {
-        fail(&format!("{from} no me deja entrar: {}", String::from_utf8_lossy(&reply[1..])));
+        return Err(format!("{from} no me deja entrar: {}", String::from_utf8_lossy(&reply[1..])));
     }
     let mut c = Cur(reply);
     let parsed = (|| {
@@ -472,17 +499,8 @@ fn on_welcome(reply: &[u8], from: &str) -> (u32, u64) {
         let n = c.u32()? as usize;
         Some((delay, token, env, c.take(n)?.to_vec()))
     })();
-    let Some((delay, token, env, card)) = parsed else { fail(&format!("{from}: respuesta que no entiendo")) };
-    // El entorno del anfitrión: lo que cambia lo que hace el juego tiene que ser igual en los dos.
-    for k in crate::replay::ENV {
-        std::env::remove_var(k);
-    }
-    for (k, v) in &env {
-        std::env::set_var(k, v);
-    }
-    crate::log!("red: entorno del anfitrión {env:?}; su tarjeta, solo en memoria");
-    let _ = CARD.set(card);
-    (delay, token)
+    let Some((delay, token, env, card)) = parsed else { return Err(format!("{from}: respuesta que no entiendo")) };
+    Ok((delay, token, Welcome { env, card }))
 }
 
 /// 0 (o sin poner): automático.
@@ -490,18 +508,29 @@ fn host_delay() -> u32 {
     env_num("MOH_NET_DELAY", 0u32).min(30)
 }
 
-fn host_handshake(bind: SocketAddr) -> Handshake {
+/// Espera en `bind` a que alguien se una, hasta que `stop` se ponga.
+fn host_handshake(bind: SocketAddr, stop: &AtomicBool) -> Handshake {
     let port = bind.port();
-    let listener = TcpListener::bind(bind).unwrap_or_else(|e| fail(&format!("no puedo escuchar en {bind} (TCP): {e}")));
-    let udp = UdpSocket::bind(bind).unwrap_or_else(|e| fail(&format!("no puedo escuchar en {bind} (UDP): {e}")));
+    let listener = TcpListener::bind(bind).map_err(|e| format!("no puedo escuchar en {bind} (TCP): {e}"))?;
+    let udp = UdpSocket::bind(bind).map_err(|e| format!("no puedo escuchar en {bind} (UDP): {e}"))?;
+    let _ = listener.set_nonblocking(true);
     let delay = host_delay();
     crate::log!("red: esperando al otro jugador en el puerto {port}");
     // Mientras se espera, el lanzador de otro PC de la red local la encuentra (lan.rs); deja de contestar al volver.
     let _lan = crate::lan::announce(bind);
     loop {
-        let Ok((mut tcp, from)) = listener.accept() else {
-            continue;
+        if stop.load(Ordering::Relaxed) {
+            return Err("cancelado".into());
+        }
+        let (mut tcp, from) = match listener.accept() {
+            Ok(a) => a,
+            Err(_) => {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
         };
+        // En Windows la conexión aceptada hereda el «no esperar» del que escucha.
+        let _ = tcp.set_nonblocking(false);
         let _ = tcp.set_read_timeout(Some(Duration::from_secs(10)));
         let _ = tcp.set_nodelay(true);
         crate::log!("red: se conecta {from}");
@@ -537,7 +566,7 @@ fn host_handshake(bind: SocketAddr) -> Handshake {
                     let _ = udp.send(&ack);
                     crate::log!("red: {src} (UDP) es el jugador 2");
                     let _ = udp.set_read_timeout(None);
-                    return (Box::new(Direct::new(udp, tcp, 0)), delay, token);
+                    return Ok(Joined { link: Box::new(Direct::new(udp, tcp, 0)), delay, token, welcome: None });
                 }
                 _ => {}
             }
@@ -546,28 +575,30 @@ fn host_handshake(bind: SocketAddr) -> Handshake {
     }
 }
 
-fn join_handshake(addr: &str) -> Handshake {
+/// Se une a `addr` (ip:puerto); si no llega, lo intenta durante `patience` (el otro puede estar aún arrancando).
+fn join_handshake(addr: &str, patience: Duration) -> Handshake {
     let Some(sa): Option<SocketAddr> = addr.to_socket_addrs().ok().and_then(|mut a| a.next()) else {
-        fail(&format!("MOH_JOIN: no entiendo «{addr}» (ip:puerto)"))
+        return Err(format!("no entiendo «{addr}» (ip:puerto)"));
     };
     crate::log!("red: conectando con {sa}");
     let t0 = Instant::now();
     let mut tcp = loop {
         match TcpStream::connect_timeout(&sa, Duration::from_secs(2)) {
             Ok(s) => break s,
-            Err(e) if t0.elapsed() > Duration::from_secs(60) => fail(&format!("no puedo conectar con {sa}: {e}")),
+            Err(e) if t0.elapsed() > patience => {
+                crate::log!("red: no puedo conectar con {sa}: {e}");
+                return Err(format!("nadie contesta en {sa}"));
+            }
             Err(_) => std::thread::sleep(Duration::from_millis(500)),
         }
     };
     let _ = tcp.set_read_timeout(Some(Duration::from_secs(30)));
     let _ = tcp.set_nodelay(true);
-    if let Err(e) = write_msg(&mut tcp, &hello()) {
-        fail(&format!("no puedo saludar a {sa}: {e}"));
-    }
-    let reply = read_msg(&mut tcp).unwrap_or_else(|e| fail(&format!("{sa} no contesta: {e}")));
-    let (delay, token) = on_welcome(&reply, &sa.to_string());
-    let udp = UdpSocket::bind(("0.0.0.0", 0)).unwrap_or_else(|e| fail(&format!("UDP: {e}")));
-    udp.connect(sa).unwrap_or_else(|e| fail(&format!("UDP con {sa}: {e}")));
+    write_msg(&mut tcp, &hello()).map_err(|e| format!("no puedo saludar a {sa}: {e}"))?;
+    let reply = read_msg(&mut tcp).map_err(|e| format!("{sa} no contesta: {e}"))?;
+    let (delay, token, welcome) = on_welcome(&reply, &sa.to_string())?;
+    let udp = UdpSocket::bind(("0.0.0.0", 0)).map_err(|e| format!("UDP: {e}"))?;
+    udp.connect(sa).map_err(|e| format!("UDP con {sa}: {e}"))?;
     let _ = udp.set_read_timeout(Some(Duration::from_millis(100)));
     let mut hi = vec![HI];
     hi.extend_from_slice(&token.to_le_bytes());
@@ -578,25 +609,30 @@ fn join_handshake(addr: &str) -> Handshake {
         if let Ok(9) = udp.recv(&mut buf) {
             if buf[0] == HI_ACK && buf[1..9] == token.to_le_bytes() {
                 let _ = udp.set_read_timeout(None);
-                return (Box::new(Direct::new(udp, tcp, 1)), delay, token);
+                let link = Box::new(Direct::new(udp, tcp, 1));
+                return Ok(Joined { link, delay, token, welcome: Some(welcome) });
             }
         }
     }
-    fail(&format!("{sa} no contesta por UDP (¿cortafuegos, o el puerto UDP sin abrir en su router?)"))
+    Err(format!("{sa} no contesta por UDP (¿cortafuegos, o el puerto UDP sin abrir en su router?)"))
 }
 
-/// El anfitrión, con la sala ya creada en el servidor: espera a que alguien salude.
-fn relay_host_handshake(mut link: Relayed) -> Handshake {
+/// El anfitrión, con la sala ya creada en el servidor: espera a que alguien salude, hasta que `stop` se ponga.
+fn relay_host_handshake(mut link: Relayed, stop: &AtomicBool) -> Handshake {
     let delay = host_delay();
     loop {
-        let hello = match link.wait_msg(Duration::from_secs(3600 * 24)) {
+        if stop.load(Ordering::Relaxed) {
+            return Err("cancelado".into());
+        }
+        let hello = match link.wait_msg(Duration::from_millis(200)) {
             Ok(h) => h,
+            Err(e) if e.kind() == ErrorKind::TimedOut => continue,
             // El que estaba saludando se ha ido: a esperar a otro.
             Err(e) if e.kind() == ErrorKind::NotConnected => {
                 link.forget_peer();
                 continue;
             }
-            Err(e) => fail(&format!("el servidor ha cortado: {e}")),
+            Err(e) => return Err(format!("el servidor ha cortado: {e}")),
         };
         if let Err(why) = check_hello(&hello) {
             crate::log!("red: rechazo al que se une: {why}");
@@ -611,20 +647,65 @@ fn relay_host_handshake(mut link: Relayed) -> Handshake {
             continue;
         }
         crate::log!("red: se ha unido el jugador 2 (por el servidor)");
-        return (Box::new(link), delay, token);
+        return Ok(Joined { link: Box::new(link), delay, token, welcome: None });
     }
 }
 
 fn relay_join_handshake(relay: &str, code: &str) -> Handshake {
     let code = code.trim().to_ascii_uppercase();
     crate::log!("red: uniéndome a la sala {code} del servidor {relay}");
-    let mut link = Relayed::connect(relay, &Ask::Join(code.clone())).unwrap_or_else(|e| fail(&e));
-    if let Err(e) = link.send_msg(&hello()) {
-        fail(&format!("no puedo saludar al anfitrión: {e}"));
+    let mut link = Relayed::connect(relay, &Ask::Join(code.clone()))?;
+    link.send_msg(&hello()).map_err(|e| format!("no puedo saludar al anfitrión: {e}"))?;
+    let reply = link.wait_msg(Duration::from_secs(30)).map_err(|e| format!("el anfitrión no contesta: {e}"))?;
+    let (delay, token, welcome) = on_welcome(&reply, "el anfitrión")?;
+    Ok(Joined { link: Box::new(link), delay, token, welcome: Some(welcome) })
+}
+
+// --- Para el menú (menu.rs): lo mismo que con las variables de entorno, sin cerrar el juego si algo falla.
+
+/// Lo que el anfitrión pone antes de saludar (va en su bienvenida): la sala de antes de la partida, cada uno su vista
+/// a pantalla completa y, si se quiere, rollback.
+pub fn host_env(rollback: bool) {
+    std::env::set_var("MOH_LOBBY", "1");
+    if std::env::var_os("MOH_FULLVIEW").is_none() {
+        std::env::set_var("MOH_FULLVIEW", "1");
     }
-    let reply = link.wait_msg(Duration::from_secs(30)).unwrap_or_else(|e| fail(&format!("el anfitrión no contesta: {e}")));
-    let (delay, token) = on_welcome(&reply, "el anfitrión");
-    (Box::new(link), delay, token)
+    if rollback {
+        std::env::set_var("MOH_ROLLBACK", "1");
+    } else {
+        std::env::remove_var("MOH_ROLLBACK");
+    }
+}
+
+/// Espera en el puerto `port` a que alguien se una: en todas las direcciones, o solo en `MOH_BIND` (las pruebas, con
+/// 127.0.0.1, para que Windows no pregunte por el cortafuegos).
+pub fn host_direct(port: u16, stop: &AtomicBool) -> Result<Joined, String> {
+    let ip: std::net::IpAddr =
+        std::env::var("MOH_BIND").ok().and_then(|v| v.trim().parse().ok()).unwrap_or([0, 0, 0, 0].into());
+    host_handshake(SocketAddr::new(ip, port), stop)
+}
+
+/// Crea una sala en el servidor `server`; devuelve la conexión y el código.
+pub fn create_room(server: &str, name: &str, public: bool) -> Result<(Relayed, String), String> {
+    let link = Relayed::connect(server, &Ask::Create { max: 2, name: name.to_string(), public })?;
+    let code = link.code().to_string();
+    crate::log!("red: sala {code} «{name}» en el servidor {server}{}", if public { "" } else { ", privada" });
+    Ok((link, code))
+}
+
+/// Con la sala creada, espera a que alguien se una.
+pub fn host_room(link: Relayed, stop: &AtomicBool) -> Result<Joined, String> {
+    relay_host_handshake(link, stop)
+}
+
+/// Se une a una partida directa (`addr`: ip:puerto).
+pub fn join_direct(addr: &str) -> Result<Joined, String> {
+    join_handshake(addr, Duration::from_secs(8))
+}
+
+/// Se une a la sala `code` del servidor `server`.
+pub fn join_room(server: &str, code: &str) -> Result<Joined, String> {
+    relay_join_handshake(server, code)
 }
 
 impl Net {
@@ -713,10 +794,7 @@ impl Net {
                 self.link.send(&ack);
                 self.last_recv = Instant::now();
             }
-            Some(BYE) => {
-                crate::log!("red: el otro jugador ha salido");
-                std::process::exit(0);
-            }
+            Some(BYE) => end(0, "el otro jugador ha salido"),
             Some(READY) => {
                 self.peer_ready = true;
                 self.last_recv = Instant::now();
@@ -895,8 +973,14 @@ pub fn lobby_send(body: &[u8]) {
 }
 
 fn peer_gone() -> ! {
-    crate::log!("red: el otro jugador ha salido");
-    std::process::exit(0);
+    end(0, "el otro jugador ha salido")
+}
+
+/// Se acaba la partida en red (`why`, para moh.log y el menú): si se entró desde el menú, se vuelve a él.
+fn end(code: i32, why: &str) -> ! {
+    crate::log!("red: {why}");
+    crate::menu::back_to_menu(why);
+    std::process::exit(code);
 }
 
 /// Los mensajes de la sala que han llegado del otro. Si se ha ido, se acaba.
@@ -943,8 +1027,7 @@ pub fn start() {
         std::thread::sleep(Duration::from_millis(1));
         s.poll();
         if s.last_recv.elapsed() >= s.timeout {
-            crate::log!("red: el otro jugador no arranca; se acaba");
-            std::process::exit(4);
+            end(4, "el otro jugador no arranca");
         }
     }
     // Por si el otro aún no ha oído el nuestro: lo oirá o verá llegar los mandos.
@@ -961,8 +1044,7 @@ fn agree_delay(s: &mut Net) {
     let deadline = Instant::now() + s.timeout;
     let check = || {
         if Instant::now() >= deadline {
-            crate::log!("red: el otro jugador no contesta al arrancar; se acaba");
-            std::process::exit(4);
+            end(4, "el otro jugador no contesta al arrancar");
         }
     };
     if s.player == 1 {
@@ -1217,8 +1299,7 @@ pub fn input(buttons: u16, mouse: Mouse, pump: &mut dyn FnMut() -> bool) -> (u32
                 crate::log!("red: esperando al otro jugador ({} s, retrazado {n})", waited.as_secs());
             }
             if s.last_recv.elapsed() >= s.timeout {
-                crate::log!("red: el otro jugador no contesta desde hace {} s; se acaba", s.timeout.as_secs());
-                std::process::exit(4);
+                end(4, &format!("el otro jugador no contesta desde hace {} s", s.timeout.as_secs()));
             }
         }
         s.stalls += 1;

@@ -164,20 +164,20 @@ use crate::sfx;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-const W: usize = 512;
-const H: usize = 240;
+pub(crate) const W: usize = 512;
+pub(crate) const H: usize = 240;
 /// Tinta de lo que se escribe en el tablón.
-const INK: u32 = 0x2A2418;
+pub(crate) const INK: u32 = 0x2A2418;
 /// Color del cursor de cada jugador.
-const CURSOR: [u32; 2] = [0xF0C030, 0x40C8F0];
+pub(crate) const CURSOR: [u32; 2] = [0xF0C030, 0x40C8F0];
 /// Letras claras, sobre la madera.
-const LIGHT: u32 = 0xEADFC0;
+pub(crate) const LIGHT: u32 = 0xEADFC0;
 
 /// Los gráficos, del disco.
-struct Art {
+pub(crate) struct Art {
     bg: Image,
-    /// El tablón de opciones, vacío: el fondo de la votación de mapa.
-    vote_bg: Image,
+    /// El tablón de opciones, vacío: el fondo de la votación de mapa (y del menú, menu.rs).
+    pub(crate) vote_bg: Image,
     /// Retrato de cada personaje (por su índice de `g_CharNames`).
     portraits: Vec<Option<Image>>,
     weapons: Vec<Image>,
@@ -374,7 +374,7 @@ impl Art {
     }
 }
 
-fn blit(c: &mut [u32], i: &Image, x: i32, y: i32) {
+pub(crate) fn blit(c: &mut [u32], i: &Image, x: i32, y: i32) {
     for sy in 0..i.h as i32 {
         let dy = y + sy;
         if !(0..H as i32).contains(&dy) {
@@ -398,7 +398,7 @@ fn blit(c: &mut [u32], i: &Image, x: i32, y: i32) {
     }
 }
 
-fn fill(c: &mut [u32], x: i32, y: i32, w: i32, h: i32, color: u32) {
+pub(crate) fn fill(c: &mut [u32], x: i32, y: i32, w: i32, h: i32, color: u32) {
     for yy in y.max(0)..(y + h).min(H as i32) {
         for xx in x.max(0)..(x + w).min(W as i32) {
             c[(yy * W as i32 + xx) as usize] = 0xFF00_0000 | color;
@@ -406,33 +406,84 @@ fn fill(c: &mut [u32], x: i32, y: i32, w: i32, h: i32, color: u32) {
     }
 }
 
-fn frame(c: &mut [u32], (x, y, w, h): (i32, i32, i32, i32), t: i32, color: u32) {
+pub(crate) fn frame(c: &mut [u32], (x, y, w, h): (i32, i32, i32, i32), t: i32, color: u32) {
     fill(c, x - t, y - t, w + 2 * t, t, color);
     fill(c, x - t, y + h, w + 2 * t, t, color);
     fill(c, x - t, y, t, h, color);
     fill(c, x + w, y, t, h, color);
 }
 
+/// Las letras con tilde, sin ella (la letra del disco no las tiene).
+fn fold(ch: char) -> char {
+    match ch.to_lowercase().next().unwrap_or(ch) {
+        'á' | 'à' | 'ä' | 'â' => 'a',
+        'é' | 'è' | 'ë' | 'ê' => 'e',
+        'í' | 'ì' | 'ï' | 'î' => 'i',
+        'ó' | 'ò' | 'ö' | 'ô' => 'o',
+        'ú' | 'ù' | 'ü' | 'û' => 'u',
+        'ñ' => 'n',
+        'ç' => 'c',
+        c => c,
+    }
+}
+
 impl Art {
-    fn text_w(&self, s: &str) -> i32 {
+    pub(crate) fn text_w(&self, s: &str) -> i32 {
         s.chars()
-            .map(|ch| match ch.to_ascii_lowercase() {
+            .map(|ch| match fold(ch) {
                 ' ' => 5,
-                '.' | ':' => 4,
+                '.' | ':' | ',' | ';' | '|' => 4,
+                '-' | '_' | '/' => 6,
+                '(' | ')' => 5,
                 c => self.glyphs.get(&c).map_or(0, |g| g.w as i32 + 1),
             })
             .sum()
     }
 
     /// Escribe `s` en tinta con las letras de la pantalla de carga; la base de las letras, en `y` + 10.
-    fn text(&self, c: &mut [u32], s: &str, x: i32, y: i32) {
+    pub(crate) fn text(&self, c: &mut [u32], s: &str, x: i32, y: i32) {
         self.text_in(c, s, x, y, INK);
     }
 
-    fn text_in(&self, c: &mut [u32], s: &str, mut x: i32, y: i32, color: u32) {
+    pub(crate) fn text_in(&self, c: &mut [u32], s: &str, mut x: i32, y: i32, color: u32) {
         for ch in s.chars() {
-            match ch.to_ascii_lowercase() {
+            match fold(ch) {
                 ' ' => x += 5,
+                ',' => {
+                    fill(c, x + 1, y + 8, 2, 3, color);
+                    x += 4;
+                }
+                ';' => {
+                    fill(c, x + 1, y + 3, 2, 2, color);
+                    fill(c, x + 1, y + 8, 2, 3, color);
+                    x += 4;
+                }
+                '|' => {
+                    fill(c, x + 1, y - 1, 2, 12, color);
+                    x += 4;
+                }
+                '-' => {
+                    fill(c, x, y + 5, 5, 2, color);
+                    x += 6;
+                }
+                '_' => {
+                    fill(c, x, y + 9, 5, 2, color);
+                    x += 6;
+                }
+                '/' => {
+                    for k in 0..10 {
+                        fill(c, x + 4 - k / 2, y + k, 2, 1, color);
+                    }
+                    x += 6;
+                }
+                '(' | ')' => {
+                    // Un arco de trazos de 2 píxeles, como las letras.
+                    for (dx, dy, h) in [(2, -1, 2), (1, 1, 2), (0, 3, 4), (1, 7, 2), (2, 9, 2)] {
+                        let dx = if ch == '(' { dx } else { 2 - dx };
+                        fill(c, x + dx, y + dy, 2, h, color);
+                    }
+                    x += 5;
+                }
                 '.' => {
                     fill(c, x + 1, y + 8, 2, 2, color);
                     x += 4;
@@ -442,23 +493,33 @@ impl Art {
                     fill(c, x + 1, y + 8, 2, 2, color);
                     x += 4;
                 }
-                ch => {
-                    if let Some(g) = self.glyphs.get(&ch) {
+                f => {
+                    if let Some(g) = self.glyphs.get(&f) {
                         // Las cifras son más altas (12) que las letras (10): se alinean por abajo.
                         let g = Image { w: g.w, h: g.h, px: g.px.iter().map(|&p| p & 0xFF00_0000 | color).collect() };
                         blit(c, &g, x, y + 10 - g.h as i32);
-                        x += g.w as i32 + 1;
+                        // La tilde de la ñ y las de las vocales, encima.
+                        let w = g.w as i32;
+                        if f != ch.to_lowercase().next().unwrap_or(ch) {
+                            if f == 'n' {
+                                fill(c, x + 1, y - 3, w - 2, 1, color);
+                            } else if "áéíóúÁÉÍÓÚ".contains(ch) {
+                                fill(c, x + w / 2, y - 3, 2, 1, color);
+                                fill(c, x + w / 2 + 1, y - 4, 2, 1, color);
+                            }
+                        }
+                        x += w + 1;
                     }
                 }
             }
         }
     }
 
-    fn text_c(&self, c: &mut [u32], s: &str, cx: i32, y: i32) {
+    pub(crate) fn text_c(&self, c: &mut [u32], s: &str, cx: i32, y: i32) {
         self.text(c, s, cx - self.text_w(s) / 2, y);
     }
 
-    fn text_c_in(&self, c: &mut [u32], s: &str, cx: i32, y: i32, color: u32) {
+    pub(crate) fn text_c_in(&self, c: &mut [u32], s: &str, cx: i32, y: i32, color: u32) {
         self.text_in(c, s, cx - self.text_w(s) / 2, y, color);
     }
 }
@@ -517,6 +578,11 @@ struct Lobby {
 static mut LOBBY: Option<(Art, Lobby)> = None;
 /// La VRAM del juego mientras se enseña la sala.
 static mut SAVED_VRAM: Option<Vec<u16>> = None;
+
+/// Los gráficos de la sala (se cargan del disco la primera vez).
+pub(crate) fn art() -> &'static Art {
+    &lobby().0
+}
 
 fn lobby() -> &'static mut (Art, Lobby) {
     unsafe {
@@ -741,6 +807,26 @@ pub fn open() -> bool {
 
 /// Pasa la sala a la VRAM (guardando antes la del juego), la enseña y devuelve los botones de este PC.
 fn show(c: &[u32]) -> u32 {
+    to_screen(c);
+    let b = crate::video::present_screen((0, 0, W as i32, H as i32));
+    if std::env::var_os("MOH_FAST").is_none() {
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    b
+}
+
+/// Para el menú (menu.rs): como `show`, con lo escrito en el teclado.
+pub(crate) fn show_menu(c: &[u32]) -> crate::video::MenuInput {
+    to_screen(c);
+    let i = crate::video::menu_frame((0, 0, W as i32, H as i32));
+    if std::env::var_os("MOH_FAST").is_none() {
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    i
+}
+
+/// Pasa `c` a la VRAM (guardando antes la del juego).
+fn to_screen(c: &[u32]) {
     OPEN.store(true, std::sync::atomic::Ordering::Relaxed);
     unsafe {
         let vram = &mut *std::ptr::addr_of_mut!(crate::video::VRAM);
@@ -759,15 +845,10 @@ fn show(c: &[u32]) -> u32 {
     crate::gfx::mark_rows(0, H as i32 - 1);
     crate::gfx::upload(0, 0, W as i32, H as i32);
     sfx::pump();
-    let b = crate::video::present_screen((0, 0, W as i32, H as i32));
-    if std::env::var_os("MOH_FAST").is_none() {
-        std::thread::sleep(Duration::from_millis(16));
-    }
-    b
 }
 
 /// Devuelve al juego su VRAM.
-fn restore_vram() {
+pub(crate) fn restore_vram() {
     sfx::stop();
     OPEN.store(false, std::sync::atomic::Ordering::Relaxed);
     unsafe {
