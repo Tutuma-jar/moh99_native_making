@@ -100,6 +100,8 @@ struct Gpu {
     hud: bool,
     /// Entrada de la tabla de ordenación que se está pintando (0x1FF la primera, 0 la última), o None fuera de una.
     ot_entry: Option<u32>,
+    /// Dirección de la orden que se está ejecutando (para `gfx::exact`).
+    pkt: usize,
     disp: Display,
 }
 
@@ -122,6 +124,7 @@ static mut GPU: Gpu = Gpu {
     check_mask: false,
     hud: true,
     ot_entry: None,
+    pkt: 0,
     disp: Display { x: 0, y: 0, w: 320, h: 240, rgb24: false, enabled: false },
 };
 static mut DRAW_SYNC_CB: Option<unsafe extern "C" fn()> = None;
@@ -401,7 +404,9 @@ impl Gpu {
                 len = 3 + pix as usize;
             } else if i + len <= n {
                 let words = std::slice::from_raw_parts(p.add(i), len);
+                self.pkt = p.add(i) as usize;
                 self.command(words);
+                self.pkt = 0;
             }
             i += len;
         }
@@ -467,6 +472,13 @@ impl Gpu {
                 let mut pos = [crate::gfx::VPos::default(); 4];
                 crate::gfx::polygon_pos(&words[..n], &mut pos[..n]);
                 crate::gfx::sprite_subpixel(&words[..n], &mut pos[..n]);
+                // Los triángulos que recorta comp.rs dicen sus posiciones exactas (las de la tabla pueden estar
+                // recortadas a ±1023 y repetidas).
+                if n == 3 {
+                    if let Some(e) = crate::gfx::exact(self.pkt, &words[..3]) {
+                        pos[..3].copy_from_slice(&e);
+                    }
+                }
                 for (h, p) in hv.iter_mut().zip(&pos).take(n) {
                     h.x = p.x + self.ox as f32;
                     h.y = p.y + self.oy as f32;
@@ -916,6 +928,7 @@ pub unsafe extern "C" fn DrawOTag(ot: *const u32) {
     }
     crate::fog::rotate();
     crate::light::rotate();
+    crate::gfx::exact_rotate();
     crate::gfx::end_draw(true);
     after_draw();
     crate::psx::sys::add_raster(t0.elapsed());

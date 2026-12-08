@@ -467,6 +467,64 @@ pub struct VPos {
     pub v3: crate::interp::V3,
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Posiciones exactas de los triángulos que añade el recorte cercano (comp.rs): sus vértices nuevos caen a menudo fuera
+// de ±1024, el GTE los deja en el borde y varios comparten SXY, así que la tabla no sabe cuál es cuál.
+
+#[derive(Default)]
+struct Exact {
+    cur: std::collections::HashMap<usize, ([u32; 3], [VPos; 3])>,
+    prev: std::collections::HashMap<usize, ([u32; 3], [VPos; 3])>,
+    /// La última proyección del GTE (`note_last`).
+    last: VPos,
+}
+
+static mut EXACT: Option<Exact> = None;
+
+fn exact_st() -> &'static mut Exact {
+    unsafe { (*std::ptr::addr_of_mut!(EXACT)).get_or_insert_with(Default::default) }
+}
+
+/// El GTE acaba de proyectar un vértice: dónde cae de verdad (sin recortar), su profundidad y lo 3D.
+pub fn note_last(x: f32, y: f32, w: f32, v3: crate::interp::V3) {
+    if !active() {
+        return;
+    }
+    exact_st().last = VPos { x, y, w, src: Src::Odd, v3 };
+}
+
+/// La última proyección del GTE (`note_last`).
+pub fn last_exact() -> VPos {
+    exact_st().last
+}
+
+/// El triángulo cuyas palabras de orden empiezan en `addr` (con estas palabras de posición) cae en `pos`.
+pub fn note_exact(addr: usize, sxy: [u32; 3], pos: [VPos; 3]) {
+    if !active() {
+        return;
+    }
+    exact_st().cur.insert(addr, (sxy, pos));
+}
+
+/// Las posiciones exactas de la orden en `addr`, si comp.rs las dio y las palabras de posición son las mismas.
+pub fn exact(addr: usize, words: &[u32]) -> Option<[VPos; 3]> {
+    if addr == 0 {
+        return None;
+    }
+    let s = exact_st();
+    let (sxy, pos) = s.cur.get(&addr).or_else(|| s.prev.get(&addr))?;
+    (0..3).all(|i| sxy[i] == words[i]).then_some(*pos)
+}
+
+/// Acaba un dibujo (DrawOTag).
+pub fn exact_rotate() {
+    let s = exact_st();
+    if !s.cur.is_empty() || !s.prev.is_empty() {
+        std::mem::swap(&mut s.cur, &mut s.prev);
+        s.cur.clear();
+    }
+}
+
 /// Las posiciones de los vértices de un polígono, por sus palabras de posición (SXY, la GPU mira 11 bits).
 ///
 /// Cuando un SXY tiene varios candidatos (vértices distintos que cayeron en el mismo píxel), se eligen los que el GTE

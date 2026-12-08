@@ -306,6 +306,14 @@ pub fn init() {
                         std::env::remove_var(k);
                     }
                 }
+                // Para depurar: MOH_REPLAY_ENV=K=V,K=V cambia lo grabado (las huellas ya no se comparan).
+                if let Ok(over) = std::env::var("MOH_REPLAY_ENV") {
+                    for kv in over.split(',') {
+                        if let Some((k, v)) = kv.split_once('=') {
+                            std::env::set_var(k.trim(), v.trim());
+                        }
+                    }
+                }
                 let names: Vec<&str> = regions().iter().map(|r| r.0).collect();
                 let map = rec.regions.iter().map(|r| names.iter().position(|n| n == r)).collect();
                 crate::log!(
@@ -317,7 +325,8 @@ pub fn init() {
                 card = Some(rec.card.clone());
                 let cont = std::env::var_os("MOH_REPLAY_CONTINUE").is_some();
                 // MOH_REPLAY_COMPARE=1: compara aunque se grabara con otro ejecutable.
-                let same_exe = rec.exe == exe_hash() || std::env::var_os("MOH_REPLAY_COMPARE").is_some();
+                let same_exe = (rec.exe == exe_hash() || std::env::var_os("MOH_REPLAY_COMPARE").is_some())
+                    && std::env::var_os("MOH_REPLAY_ENV").is_none();
                 if !same_exe {
                     crate::log!("reproducción: grabada con otro ejecutable; se repite sin comparar huellas");
                 }

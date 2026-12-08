@@ -67,6 +67,8 @@ struct SubTri {
     sxy: [u32; 3],
     tex: [u32; 3],
     rgb: [u32; 3],
+    /// Con el recorte cercano: dónde caen de verdad los vértices (`gfx::exact`).
+    ex: Option<[crate::gfx::VPos; 3]>,
 }
 
 /// Los datos de un overlay que lee el dibujo.
@@ -414,8 +416,15 @@ impl Draw {
         });
         let (n, tris) = clip_near(pos, idx, tex, rgb);
         for t in &tris[..n] {
-            // Nunca en las entradas 0 y 1 (el arma, la mira, el marcador): desde la 2.
-            self.emit(t, t.sz.map(|z| z.max(32)));
+            // En la entrada de su vértice más cercano (nunca en la 0 ni la 1: el arma, la mira, el marcador), no en la de
+            // la media como la consola: aquí no se parte, y un triángulo largo del suelo iría entero muy atrás; con la
+            // holgura del búfer de profundidad por entrada, lo de detrás (la base de un muro) le ganaba de cerca.
+            let m = t.sz.iter().copied().min().unwrap_or(0).max(32);
+            let at = self.prim;
+            self.emit(t, [m; 3]);
+            if let (Some(ex), true) = (t.ex, self.prim != at) {
+                crate::gfx::note_exact(at as usize + 4, t.sxy, ex);
+            }
             // Sin niebla, como los partidos de la consola; por píxel, con la suya.
             if let Some(f) = self.fog {
                 for k in 0..3 {
@@ -712,7 +721,16 @@ unsafe fn clip_near(pos: [[i16; 3]; 3], keys: [usize; 3], tex: [u32; 3], rgb: [u
     if n < 3 {
         return (0, out);
     }
-    let proj: [(u16, u32); 4] = std::array::from_fn(|k| if k < n { Draw::rtps(poly[k].0) } else { (0, 0) });
+    let mut ex = [crate::gfx::VPos::default(); 4];
+    let proj: [(u16, u32); 4] = std::array::from_fn(|k| {
+        if k < n {
+            let r = Draw::rtps(poly[k].0);
+            ex[k] = crate::gfx::last_exact();
+            r
+        } else {
+            (0, 0)
+        }
+    });
     for (o, tri) in out.iter_mut().zip([[0, 1, 2], [0, 2, 3]]).take(n - 2) {
         for (m, &k) in tri.iter().enumerate() {
             o.pos[m] = poly[k].0;
@@ -721,6 +739,7 @@ unsafe fn clip_near(pos: [[i16; 3]; 3], keys: [usize; 3], tex: [u32; 3], rgb: [u
             o.tex[m] = poly[k].1;
             o.rgb[m] = poly[k].2;
         }
+        o.ex = Some(tri.map(|k| ex[k]));
         o.tex[0] |= tex[0] & 0xFFFF_0000;
         o.tex[1] |= tex[1] & 0xFFFF_0000;
         o.rgb[0] |= rgb[0] & 0xFF00_0000;
@@ -763,6 +782,9 @@ pub unsafe extern "C" fn port_near_model_tri(
         *w.add(3) = t.tex[0];
         *w.add(6) = t.tex[1];
         *w.add(9) = t.tex[2] & 0xFFFF;
+        if let Some(ex) = t.ex {
+            crate::gfx::note_exact(p as usize + 4, t.sxy, ex);
+        }
         *w = *ot | 0x0900_0000;
         *ot = p as u32 & 0x00FF_FFFF;
         p = p.add(PRIM_SIZE);
