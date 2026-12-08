@@ -41,6 +41,8 @@ pub struct Mode {
     pub hud: bool,
     /// Entrada de la tabla de ordenación, si va con búfer de profundidad (ver `api::Mode::zbuf`).
     pub zbuf: Option<u32>,
+    /// Niebla por píxel (fog.rs): los colores de los vértices vienen sin ella.
+    pub fog: Option<crate::fog::Curve>,
 }
 
 impl Mode {
@@ -58,6 +60,8 @@ impl Mode {
             raw: self.raw as u32,
             hud: self.hud as u32,
             zbuf: self.zbuf.map_or(-1, |e| e as i32),
+            fog: self.fog.map_or([0.0; 3], |f| [f.a, f.b, f.c]),
+            fog_color: self.fog.map_or(0, |f| f.color | 1 << 24),
         }
     }
 }
@@ -551,8 +555,9 @@ pub fn polygon_pos(words: &[u32], out: &mut [VPos]) {
             y,
             w: e.w,
             // Lo 3D, del mismo candidato que la posición (si no, dos polígonos que comparten el vértice lo moverían a
-            // sitios distintos en los fotogramas intermedios: grietas).
-            v3: if crate::interp::current(&last.v3) {
+            // sitios distintos en los fotogramas intermedios: grietas), salvo que el último sea otro vértice a otra
+            // profundidad que cae en el mismo píxel (el escenario lejano detrás de una barandilla): entonces, el elegido.
+            v3: if crate::interp::current(&last.v3) && (nc[i] == 1 || (last.w - e.w).abs() <= e.w * (1.0 / 32.0)) {
                 last.v3
             } else if !unsure && crate::interp::current(&e.v3) {
                 e.v3
@@ -667,6 +672,8 @@ pub fn wide() -> bool {
 /// Se ha cargado el overlay `file`.
 pub fn on_overlay(file: &str) {
     fullview_overlay(file);
+    crate::extras::on_overlay(file);
+    crate::fog::on_overlay(file == "LEVEL.BIN" || file == "LEVEL2P.BIN");
     crate::interp::on_overlay(file);
     crate::psx::gpu::on_overlay(file == "LEVEL.BIN" || file == "LEVEL2P.BIN");
     // Búfer de profundidad: solo en los niveles (en la shell las tablas son otras); MOH_DEPTH=0 lo quita.

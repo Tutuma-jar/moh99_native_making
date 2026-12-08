@@ -118,6 +118,14 @@ struct State {
     rec: Option<Frame>,
     /// Los dos últimos fotogramas.
     frames: [Option<Frame>; 2],
+    /// El de antes de esos dos (para el modo con retraso, `lag`).
+    older: Option<Frame>,
+    /// Pantallas de más de 60 Hz (`video::wait_until`): se enseña siempre una mezcla de los dos últimos fotogramas
+    /// acabados, según el tiempo real desde que se enseñó el último; así se pueden pintar tantas imágenes intermedias
+    /// como pida la pantalla. Cuesta un retrazado más de retraso.
+    lag: bool,
+    /// Cuándo se enseñó por primera vez el fotograma `shown.0`.
+    shown_at: Option<std::time::Instant>,
     last_fill: Option<(i32, i32, i32, i32, u32)>,
     /// Fotograma enseñado y cuántas veces seguidas.
     shown: (u32, u32),
@@ -145,6 +153,9 @@ fn st() -> &'static mut State {
                 cur: None,
                 rec: None,
                 frames: [None, None],
+                older: None,
+                lag: false,
+                shown_at: None,
                 last_fill: None,
                 shown: (0, 0),
                 zsum: (0.0, 0.0),
@@ -158,7 +169,19 @@ pub fn on_overlay(file: &str) {
     let s = st();
     s.level = s.on && file == "LEVEL.BIN";
     s.frames = [None, None];
+    s.older = None;
     s.rec = None;
+}
+
+/// Pantallas de más de 60 Hz: más imágenes intermedias, con un retrazado más de retraso (video.rs).
+pub fn set_lag(on: bool) {
+    st().lag = on;
+}
+
+/// Se pintan imágenes intermedias según el tiempo real (`present_extra`).
+pub fn lag() -> bool {
+    let s = st();
+    s.lag && active()
 }
 
 fn active() -> bool {
@@ -234,6 +257,7 @@ pub fn frame_begin(off: (i32, i32), area: (i32, i32, i32, i32), nodraw: bool) ->
     if nodraw {
         // Rehaciendo fotogramas (rollback): lo guardado ya no es lo de antes del que se enseñará.
         s.frames = [None, None];
+        s.older = None;
         return false;
     }
     let Some(cam) = s.cam else { return false };
@@ -286,7 +310,9 @@ pub fn frame_end() {
             (Some(a), Some(b)) => (a.id > b.id) as usize,
         }
     });
-    s.frames[slot] = Some(f);
+    if let Some(old) = s.frames[slot].replace(f) {
+        s.older = Some(old);
+    }
 }
 
 fn rec() -> Option<&'static mut Frame> {
@@ -372,11 +398,16 @@ pub fn before_present(x: i32, y: i32) {
     let a = s.frames[ai].as_ref().unwrap();
     if s.shown.0 != a.id {
         s.shown = (a.id, 0);
-        if s.force_t.is_none() {
+        s.shown_at = Some(std::time::Instant::now());
+        if s.force_t.is_none() && !s.lag {
             return;
         }
     } else {
         s.shown.1 += 1;
+    }
+    if s.lag {
+        draw_at(ai, s.shown.1.min(1) as f32);
+        return;
     }
     let Some(b) = s.frames[1 - ai].as_ref() else { return };
     if b.id != a.id + 1 || !a.ok || !b.ok || b.vsync.wrapping_sub(a.vsync) > 6 {
@@ -388,7 +419,44 @@ pub fn before_present(x: i32, y: i32) {
         let paired = objs.iter().filter(|t| a.tags.iter().any(|u| u.id == t.id && u.count == t.count)).count();
         crate::log!("interp: enseño {} → {} a {t}; objetos emparejados {paired} de {}", a.id, b.id, objs.len());
     }
-    draw(a, b, t);
+    draw(a, b, t, a.off);
+}
+
+/// Con retraso (`lag`): pinta en la zona del fotograma A (`frames[ai]`, el que se enseña) cómo se ve `s` retrazados
+/// después de enseñarlo: entre el anterior y A (a medio camino al enseñarlo, A entero un retrazado después) y luego
+/// entre A y el siguiente, si ya está. Si falta alguno, A tal cual.
+fn draw_at(ai: usize, s_: f32) {
+    let s = st();
+    let a = s.frames[ai].as_ref().unwrap();
+    let ok = |p: &Frame, q: &Frame| q.id == p.id + 1 && p.ok && q.ok && q.vsync.wrapping_sub(p.vsync) <= 6;
+    let prev = [s.frames[1 - ai].as_ref(), s.older.as_ref()].into_iter().flatten().find(|z| ok(z, a));
+    let next = s.frames[1 - ai].as_ref().filter(|b| ok(a, b));
+    if s_ >= 1.0 {
+        if let Some(b) = next {
+            draw(a, b, ((s_ - 1.0) * 0.5).min(0.5), a.off);
+            return;
+        }
+    }
+    if let Some(z) = prev {
+        draw(z, a, (0.5 + s_ * 0.5).min(1.0), a.off);
+    }
+}
+
+/// Entre dos retrazados (video.rs, pantallas de más de 60 Hz): vuelve a pintar el fotograma que está en la pantalla
+/// según el tiempo real desde que se enseñó. Devuelve la esquina de su zona (lo que hay que enseñar: el juego puede
+/// haber cambiado ya la pantalla al siguiente, que aún no se ha enseñado), o None si no ha pintado nada.
+pub fn present_extra(period: f32) -> Option<(i32, i32)> {
+    if !lag() || crate::psx::sys::resim() {
+        return None;
+    }
+    let s = st();
+    let id = s.shown.0;
+    let ai = s.frames.iter().position(|f| f.as_ref().is_some_and(|f| f.id == id))?;
+    let at = s.shown_at?;
+    let el = at.elapsed().as_secs_f32() / period;
+    draw_at(ai, el.clamp(0.0, 1.98));
+    let a = s.frames[ai].as_ref().unwrap();
+    Some((a.area.0, a.area.1))
 }
 
 type M3 = [[f32; 3]; 3];
@@ -516,6 +584,8 @@ struct Ctx<'a> {
     /// Etiquetas de A por objeto.
     a_tags: HashMap<usize, usize>,
     wide: bool,
+    /// Dónde se pinta: el desplazamiento de la zona de dibujo de destino.
+    to: (i32, i32),
 }
 
 const Z_NEAR: f32 = 8.0;
@@ -573,14 +643,14 @@ impl Ctx<'_> {
 }
 
 /// Pinta el intermedio de `a` a `b` en el sitio de `a`.
-fn draw(a: &Frame, b: &Frame, t: f32) {
+fn draw(a: &Frame, b: &Frame, t: f32, to: (i32, i32)) {
     let ra_inv = inverse(&a.cam.r);
     let rb_inv = inverse(&b.cam.r);
     let cam = blend_cam(&a.cam, &b.cam, t);
     let rot_b = matmul(&cam.r, &rb_inv);
     let a_tags = a.tags.iter().enumerate().filter(|(_, t)| t.kind == OBJ || t.kind == VIEW).map(|(i, t)| (t.id, i)).collect();
-    let cx = Ctx { a, b, t, cam, ra_inv, rb_inv, rot_b, a_tags, wide: crate::gfx::wide() };
-    let d = (a.off.0 - b.off.0, a.off.1 - b.off.1);
+    let cx = Ctx { a, b, t, cam, ra_inv, rb_inv, rot_b, a_tags, wide: crate::gfx::wide(), to };
+    let d = (to.0 - b.off.0, to.1 - b.off.1);
     let mv = |m: &Mode| {
         let mut m = *m;
         m.area = (m.area.0 + d.0, m.area.1 + d.1, m.area.2 + d.0, m.area.3 + d.1);
@@ -618,7 +688,7 @@ fn draw(a: &Frame, b: &Frame, t: f32) {
                         if st().log {
                             for i in 0..3 {
                                 if p[i].0[2] >= Z_NEAR {
-                                    let q = cx.project(p[i].0, p[i].1, tri3[i].of, a.off);
+                                    let q = cx.project(p[i].0, p[i].1, tri3[i].of, cx.to);
                                     let key = (tri[i].x.to_bits(), tri[i].y.to_bits(), m.zbuf.is_some());
                                     let e = seen.entry(key).or_insert(q);
                                     cracks.1 += 1;
@@ -628,7 +698,7 @@ fn draw(a: &Frame, b: &Frame, t: f32) {
                                 }
                             }
                         }
-                        emit(&cx, tri, &p, &tri3, *persp, a.off, &mut out);
+                        emit(&cx, tri, &p, &tri3, *persp, cx.to, &mut out);
                     }
                 } else {
                     // 2D (o a medias): movido entero con la cámara.
@@ -689,6 +759,7 @@ fn complete(b: &Frame, tri: &[Vert; 3], v3: &[V3; 3], persp: bool, wide: bool, r
 /// El escenario de A, opaco, con la cámara intermedia.
 fn gap_fill(cx: &Ctx) {
     let a = cx.a;
+    let d = (cx.to.0 - a.off.0, cx.to.1 - a.off.1);
     let mut out = Vec::with_capacity(64);
     for op in &a.ops {
         let Op::Tris { m, start, n, persp, .. } = op else { continue };
@@ -703,9 +774,11 @@ fn gap_fill(cx: &Ctx) {
         out.clear();
         for (tri, tri3) in vs.as_chunks::<3>().0.iter().zip(v3.as_chunks::<3>().0) {
             let p = [0, 1, 2].map(|i| cx.place(&tri3[i], true));
-            emit(cx, tri, &p, tri3, *persp, a.off, &mut out);
+            emit(cx, tri, &p, tri3, *persp, cx.to, &mut out);
         }
-        crate::gfx::triangles(m, &out);
+        let mut m = *m;
+        m.area = (m.area.0 + d.0, m.area.1 + d.1, m.area.2 + d.0, m.area.3 + d.1);
+        crate::gfx::triangles(&m, &out);
     }
 }
 

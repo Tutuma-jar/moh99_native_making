@@ -2,7 +2,7 @@
 //! `#[path]` (src/gfx.rs), así que los dos lados ven las mismas definiciones.
 
 /// Sube cuando cambia cualquier cosa de este archivo o de las funciones exportadas: moh.exe no carga una DLL de otra.
-pub const API_VERSION: u32 = 4;
+pub const API_VERSION: u32 = 5;
 
 /// Cómo se pinta una primitiva: lo que la GPU tenía puesto al recibirla.
 #[repr(C)]
@@ -30,6 +30,11 @@ pub struct Mode {
     /// Con búfer de profundidad: la entrada de la tabla de ordenación (2-0x1FD, lo 3D del escenario, con la profundidad
     /// de todos sus vértices), o -1 si va solo por el orden de la tabla (cielo, arma, marcador, 2D).
     pub zbuf: i32,
+    /// Niebla por píxel: la fracción hacia `fog_color` a la profundidad z (la `w` de los vértices) es
+    /// a + b / z + c · z, entre 0 y 1, y se aplica al color de los vértices (que vienen sin niebla).
+    pub fog: [f32; 3],
+    /// 0x00BBGGRR; el bit 24, con niebla por píxel.
+    pub fog_color: u32,
 }
 
 /// Un vértice de la consola: posición (ya con el desplazamiento), color 0x00BBGGRR y coordenadas de textura. `w`, la

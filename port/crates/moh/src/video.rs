@@ -208,6 +208,7 @@ extern "system" {
     fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
     fn SetWindowsHookExW(id: i32, f: unsafe extern "system" fn(i32, usize, isize) -> isize, module: isize, thread: u32) -> isize;
     fn CallNextHookEx(hook: isize, code: i32, w: usize, l: isize) -> isize;
+    fn EnumDisplaySettingsW(device: *const u16, mode: u32, devmode: *mut u8) -> i32;
 }
 
 #[link(name = "kernel32")]
@@ -310,6 +311,91 @@ pub fn init() {
         typing: type_script(),
     };
     WINDOW.with(|cell| *cell.borrow_mut() = Some(state));
+    init_pacing();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Pantallas de más de 60 Hz.
+//
+// El juego enseña una imagen por retrazado (60 por segundo). En una pantalla de 144 Hz eso es una imagen cada 2 o 3
+// refrescos, a saltos; en una de 59,94, de vez en cuando se pierde una. Con la GPU por tarjeta y los fotogramas
+// intermedios (interp.rs), mientras el reloj espera al siguiente retrazado (`wait_until`) se pintan más imágenes
+// intermedias, una por refresco de la pantalla, según el tiempo real: el movimiento sigue el ritmo de la pantalla.
+// Cuesta un retrazado más de retraso (interp.rs, `lag`), así que solo se pone desde 75 Hz (MOH_HZ=n dice los de la
+// pantalla; MOH_HZ=60, como siempre).
+
+/// Refrescos por segundo de la pantalla para las imágenes de más; 0, ninguna.
+static HZ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Cuándo se enseñó la última imagen (para espaciar las de más).
+static LAST_PRESENT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+/// Los Hz de la pantalla principal, según Windows.
+fn monitor_hz() -> u32 {
+    // DEVMODEW: 220 bytes; dmSize en 68, dmDisplayFrequency en 184.
+    let mut dm = [0u8; 220];
+    dm[68..70].copy_from_slice(&220u16.to_le_bytes());
+    const ENUM_CURRENT_SETTINGS: u32 = 0xFFFF_FFFF;
+    if unsafe { EnumDisplaySettingsW(std::ptr::null(), ENUM_CURRENT_SETTINGS, dm.as_mut_ptr()) } == 0 {
+        return 0;
+    }
+    u32::from_le_bytes(dm[184..188].try_into().unwrap())
+}
+
+fn init_pacing() {
+    let hz = std::env::var("MOH_HZ").ok().and_then(|v| v.trim().parse().ok()).unwrap_or_else(monitor_hz);
+    let on = crate::gfx::active() && hz >= 75 && !crate::clock::is_fast();
+    crate::log!("pantalla: {hz} Hz{}", if on { "; imágenes intermedias a su ritmo" } else { "" });
+    HZ.store(if on { hz.min(500) } else { 0 }, Ordering::Relaxed);
+    crate::interp::set_lag(on);
+}
+
+/// Para clock.rs: espera a `target`. Con una pantalla de más de 60 Hz, mientras tanto enseña imágenes intermedias.
+pub fn wait_until(target: std::time::Instant) {
+    use std::time::{Duration, Instant};
+    let hz = HZ.load(Ordering::Relaxed);
+    if hz == 0 || !crate::interp::lag() {
+        let now = Instant::now();
+        if target > now {
+            std::thread::sleep(target - now);
+        }
+        return;
+    }
+    let per = Duration::from_secs_f64(1.0 / hz as f64);
+    loop {
+        let now = Instant::now();
+        if now >= target {
+            return;
+        }
+        let last = LAST_PRESENT.lock().unwrap().unwrap_or(now);
+        let next = (last + per).max(now);
+        // La siguiente no da tiempo antes del retrazado (que enseña la suya): se espera a él.
+        if next + per / 2 >= target {
+            std::thread::sleep(target - now);
+            return;
+        }
+        if next > now {
+            std::thread::sleep(next - now);
+        }
+        present_extra();
+    }
+}
+
+/// Una imagen intermedia de más (`wait_until`).
+fn present_extra() {
+    WINDOW.with(|cell| {
+        let Ok(mut cell) = cell.try_borrow_mut() else { return };
+        let Some(st) = cell.as_mut() else { return };
+        if st.show_vram {
+            return;
+        }
+        let d = crate::psx::gpu::display();
+        if let Some((x, y)) = crate::interp::present_extra(1.0 / 60.0) {
+            let show = crate::gfx::Show { x, y, w: d.w, h: d.h, rgb24: d.rgb24, enabled: d.enabled, vram: false };
+            let (ww, wh) = st.window.get_size();
+            crate::gfx::present(&show, ww, wh);
+        }
+        *LAST_PRESENT.lock().unwrap() = Some(std::time::Instant::now());
+    });
 }
 
 fn c5to8(c: u16) -> u32 {
@@ -395,6 +481,7 @@ fn show(st: &mut State, over: Option<crate::psx::gpu::Display>) {
                 crate::interp::before_present(d.x, d.y);
             }
             crate::gfx::present(&show, ww, wh);
+            *LAST_PRESENT.lock().unwrap() = Some(std::time::Instant::now());
             w.update();
             st.buf.clear();
             if shot {

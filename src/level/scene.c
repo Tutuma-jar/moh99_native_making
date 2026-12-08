@@ -167,6 +167,10 @@ Obj *Scene_Create(void) {
         if (port_fullview()) {
             g_pScene->primPoolSize *= 2;
         }
+        /* Y cuatro veces más sitio en cualquier caso: la primera misión ya llega a usar 51 000 de sus 80 000 bytes, y
+           con el panorámico y la distancia de dibujo mayor (comp.rs) se quedaría corta: lo que no cabe no se dibuja
+           (modelos a medias, el cielo sin estrellas). Aquí el montón tiene 4 MB, no 1,2. */
+        g_pScene->primPoolSize *= 4;
 #endif
         g_PrimPool = malloc(g_pScene->primPoolSize * 2);
         g_NumCompartmentFiles = g_pScene->numFiles;

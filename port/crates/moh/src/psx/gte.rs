@@ -186,6 +186,19 @@ impl Gte {
         }
     }
 
+    /// Dónde cae `v` en el espacio de la cámara (la rotación y la traslación cargadas), en unidades del mundo, y la
+    /// distancia de proyección H. Solo para mirar: no toca ningún registro.
+    pub fn camera(&self, v: [i16; 3]) -> ([f64; 3], f64) {
+        let c = std::array::from_fn(|i| {
+            let s = ((self.tr[i] as i64) << 12)
+                + self.rt[i][0] as i64 * v[0] as i64
+                + self.rt[i][1] as i64 * v[1] as i64
+                + self.rt[i][2] as i64 * v[2] as i64;
+            s as f64 / 4096.0
+        });
+        (c, self.h as f64)
+    }
+
     pub fn read_ctrl(&self, r: u32) -> u32 {
         match r {
             0..=4 => Self::mat_read(&self.rt, r),
@@ -352,7 +365,11 @@ impl Gte {
             0x20 => (0..3).for_each(|i| self.nc(i, shift, lm, Light::Plain)),
             0x28 => self.sqr(shift, lm),
             0x29 => self.dcpl(shift, lm),
-            0x2A => (0..3).for_each(|_| self.dpcs(shift, lm, true)),
+            0x2A => {
+                let inp = self.rgb;
+                (0..3).for_each(|_| self.dpcs(shift, lm, true));
+                self.note_fog(inp);
+            }
             0x2D => self.avsz(3),
             0x2E => self.avsz(4),
             0x30 => {
@@ -523,6 +540,24 @@ impl Gte {
             self.set_mac(i + 1, s, shift);
         }
         self.mac_to_ir(lm);
+    }
+
+    /// Para la niebla por píxel (fog.rs): DPCT ha nublado los tres colores `inp` del triángulo proyectado (los de la
+    /// FIFO, con los SXY en el mismo orden) con la curva del GTE, la de RTPS (IR0 = (DQA · H / SZ · 2¹⁶ + DQB) / 2¹²).
+    fn note_fog(&self, inp: [[u8; 4]; 3]) {
+        if !crate::fog::on() {
+            return;
+        }
+        let curve = crate::fog::Curve {
+            a: self.dqb as f32 / 16_777_216.0,
+            b: self.dqa as f32 * self.h as f32 / 256.0,
+            c: 0.0,
+            color: (0..3).fold(0, |acc, i| acc | (((self.fc[i] >> 4).clamp(0, 255) as u32) << (i * 8))),
+        };
+        let rgb = |c: [u8; 4]| c[0] as u32 | (c[1] as u32) << 8 | (c[2] as u32) << 16;
+        for i in 0..3 {
+            crate::fog::note(pack(self.sxy[i].0, self.sxy[i].1), rgb(self.rgb[i]), rgb(inp[i]), curve);
+        }
     }
 
     fn dpcs(&mut self, shift: u32, lm: bool, from_fifo: bool) {

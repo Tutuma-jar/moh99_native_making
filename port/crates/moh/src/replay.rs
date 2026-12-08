@@ -40,8 +40,18 @@ use crate::mouse::Mouse;
 const MAGIC: &[u8; 8] = b"MOHREP\0\0";
 const VERSION: u32 = 5;
 /// Variables de entorno que cambian lo que hace el juego y viajan con la grabación.
-pub const ENV: &[&str] =
-    &["MOH_DEBUG", "MOH_AUTOWIN", "MOH_LEVEL", "MOH_WIDE", "MOH_FULLVIEW", "MOH_MATCH", "MOH_LOBBY", "MOH_CHEATS"];
+pub const ENV: &[&str] = &[
+    "MOH_DEBUG",
+    "MOH_AUTOWIN",
+    "MOH_LEVEL",
+    "MOH_WIDE",
+    "MOH_FULLVIEW",
+    "MOH_MATCH",
+    "MOH_LOBBY",
+    "MOH_CHEATS",
+    "MOH_DRAWDIST",
+    "MOH_NEARCLIP",
+];
 
 extern "C" {
     static mut port_ov_main_start: u8;

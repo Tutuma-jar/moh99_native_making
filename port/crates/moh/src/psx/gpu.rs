@@ -497,7 +497,28 @@ impl Gpu {
                     // Búfer de profundidad para lo 3D del escenario: las entradas 2-0x1FD (en la 0x1FF y la 0x1FE van
                     // el cielo, las estrellas y la luna; en la 1, el arma, la mira y el visor; en la 0, el marcador).
                     m.zbuf = self.ot_entry.filter(|e| known && crate::gfx::depth() && (2..=0x1FD).contains(e));
-                    // Los mismos que descarta la GPU (más de 1023×511), con las posiciones enteras.
+                    // Niebla por píxel (fog.rs): si se sabe el color sin niebla de los vértices y con qué curva.
+                    if known && crate::fog::on() {
+                        let mut f = None;
+                        let mut raw = [0u32; 4];
+                        let ok = (0..n).all(|i| match crate::fog::lookup(words[i], hv[i].color) {
+                            Some((c, cv)) if f.is_none_or(|x| x == cv) => {
+                                raw[i] = c;
+                                f = Some(cv);
+                                true
+                            }
+                            _ => false,
+                        });
+                        if ok {
+                            for i in 0..n {
+                                hv[i].color = raw[i];
+                            }
+                            m.fog = f;
+                        }
+                    }
+                    // Los mismos que descarta la GPU (más de 1023×511), con las posiciones enteras; salvo que se sepa
+                    // dónde caen de verdad sus vértices (lo que está muy cerca: extras.rs).
+                    let big_ok = known && crate::extras::near_clip();
                     let fits = |t: [usize; 3]| {
                         let (xs, ys) = (t.map(|i| vs[i].x), t.map(|i| vs[i].y));
                         let span = |a: [i32; 3]| a.iter().max().unwrap() - a.iter().min().unwrap();
@@ -506,7 +527,7 @@ impl Gpu {
                     let mut out = Vec::with_capacity(6);
                     let mut out3 = Vec::with_capacity(6);
                     for t in [[0, 1, 2], [1, 2, 3]].into_iter().take(n - 2) {
-                        if fits(t) {
+                        if big_ok || fits(t) {
                             out.extend(t.map(|i| hv[i]));
                             out3.extend(t.map(|i| pos[i].v3));
                         }
@@ -647,6 +668,7 @@ impl Gpu {
             raw,
             hud: self.hud && crate::gfx::wide(),
             zbuf: None,
+            fog: None,
         }
     }
 }
@@ -884,6 +906,7 @@ pub unsafe extern "C" fn DrawOTag(ot: *const u32) {
     if rec {
         crate::interp::frame_end();
     }
+    crate::fog::rotate();
     crate::gfx::end_draw(true);
     after_draw();
     crate::psx::sys::add_raster(t0.elapsed());

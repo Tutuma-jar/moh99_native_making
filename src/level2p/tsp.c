@@ -142,6 +142,10 @@ void Compartment_CullTree(TspNode *root) {
     View *view = ((CameraCtl *) g_pDrawCamera->ctl)->view;
 
     inl_InitCullView(&cv, view, g_DrawCtx.viewH, g_DrawCtx.viewW);
+#ifdef PORT
+    /* Más lejos que la consola, solo para lo que se dibuja (port/crates/moh/src/extras.rs). */
+    cv.farDist = port_world_far(cv.farDist);
+#endif
     stack[0] = root;
     pc = &count;
     depth = 0;

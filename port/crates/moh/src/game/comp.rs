@@ -150,6 +150,8 @@ struct Draw {
     screen_w: i32,
     screen_h: i32,
     light: Option<Light>,
+    /// La curva de la niebla del escenario, para la niebla por píxel (fog.rs): (SZ − fogDist) / 2048.
+    fog: Option<crate::fog::Curve>,
 }
 
 struct Light {
@@ -224,7 +226,8 @@ impl Draw {
         if max < 10 && otz < 0x10 {
             return None;
         }
-        if otz >> 2 >= 0x200 {
+        // Con más distancia de dibujo (extras.rs) se queda, en la última entrada (`link`).
+        if otz >> 2 >= 0x200 && !crate::extras::far_draw() {
             return None;
         }
         // Fuera de la pantalla: 1 y 2, a la izquierda o a la derecha; 4 y 8, por arriba o por abajo.
@@ -241,9 +244,11 @@ impl Draw {
         Some(Projected { sz, sxy, otz, near })
     }
 
-    /// Enlaza la primitiva `prim` en la entrada `otz / 4` de la tabla.
+    /// Enlaza la primitiva `prim` en la entrada `otz / 4` de la tabla (la 0x1FD, si queda más allá: extras.rs).
     unsafe fn link(&self, prim: *mut u8, otz: u32) {
-        let entry = (self.ot + (otz >> 2) * 4) as usize as *mut u32;
+        // Más allá de la tabla (extras.rs), en la 0x1FD: la última con búfer de profundidad, después del cielo.
+        let e = if otz >> 2 >= 0x200 { 0x1FD } else { otz >> 2 };
+        let entry = (self.ot + e * 4) as usize as *mut u32;
         *(prim as *mut u32) = *entry | 0x0900_0000;
         *entry = prim as u32 & 0x00FF_FFFF;
     }
@@ -401,9 +406,28 @@ impl Draw {
         }
     }
 
+    /// Recorte de verdad contra el plano cercano (`clip_near`), en la tabla como los triángulos partidos.
+    unsafe fn near_clip(&mut self, idx: [usize; 3], tex: [u32; 3], rgb: [u32; 3]) {
+        let pos = idx.map(|i| {
+            let v = *self.verts.add(i);
+            [v[0], v[1], v[2]]
+        });
+        let (n, tris) = clip_near(pos, idx, tex, rgb);
+        for t in &tris[..n] {
+            // Nunca en las entradas 0 y 1 (el arma, la mira, el marcador): desde la 2.
+            self.emit(t, t.sz.map(|z| z.max(32)));
+            // Sin niebla, como los partidos de la consola; por píxel, con la suya.
+            if let Some(f) = self.fog {
+                for k in 0..3 {
+                    crate::fog::note(t.sxy[k], t.rgb[k], t.rgb[k], f);
+                }
+            }
+        }
+    }
+
     /// CompTri_Shade: la luz dinámica en los tres vértices. Con `burn` (el fotograma en que nace la explosión), antes
     /// oscurece para siempre los colores del escenario de los vértices dentro del alcance: la quemadura.
-    unsafe fn shade(&self, light: &Light, idx: [usize; 3], colors: &mut [u32; 3]) {
+    unsafe fn shade(&self, light: &Light, idx: [usize; 3], colors: &mut [u32; 3], burn: bool) {
         let d2: [u32; 3] = idx.map(|i| {
             let v = *self.verts.add(i);
             let d: [i32; 3] = std::array::from_fn(|k| v[k] as i32 - light.pos[k] as i32);
@@ -424,7 +448,7 @@ impl Draw {
                 n.wrapping_div(q)
             }
         };
-        if light.burn {
+        if burn {
             for k in 0..3 {
                 if light.radius_sq < d2[k] {
                     continue;
@@ -488,10 +512,17 @@ unsafe fn draw_polys(d: &Data, prims: *mut u8, lim: *mut u8, mdl: *const u8, ot:
         screen_w: rd::<i32>(d.draw_ctx, CTX_VIEW_W) as u16 as i32,
         screen_h: rd::<i32>(d.draw_ctx, CTX_VIEW_H) as u16 as i32,
         light,
+        fog: None,
     };
     let anim_colors: u32 = rd(scene, SCENE_ANIM_COLORS);
     let fog_dist = rd::<u16>(scene, SCENE_FOG_DIST) as u32;
+    if crate::fog::on() {
+        let fc = (0..3).fold(0, |acc, i| acc | (((gte::with(|g| g.read_ctrl(21 + i)) as i32 >> 4).clamp(0, 255) as u32) << (i * 8)));
+        st.fog = Some(crate::fog::Curve { a: -(fog_dist as f32) / 2048.0, b: 0.0, c: 1.0 / 2048.0, color: fc });
+    }
     let room = |p: *mut u8| (p as usize + PRIM_MARGIN) < lim as usize;
+    let near_on = crate::extras::near_clip();
+    let h = gte::with(|g| g.read_ctrl(26)) & 0xFFFF;
 
     let mut n = *d.num_vis_nodes;
     loop {
@@ -515,13 +546,27 @@ unsafe fn draw_polys(d: &Data, prims: *mut u8, lim: *mut u8, mdl: *const u8, ot:
             let poly = *polys.add(i);
             // El siguiente triángulo se carga en el GTE mientras se mira este (el último se carga a sí mismo).
             let next = *polys.add(if i + 1 < count as usize { i + 1 } else { i });
-            let Some(pr) = st.project() else {
+            let idx = poly.verts();
+            // Con un vértice detrás de la cámara o tan cerca que el GTE no sabe dividir, la consola lo descartaba o lo
+            // deformaba (el muro se abre al pegarse a él): se recorta de verdad (`near_clip`). Con el recorte, tampoco
+            // se parten los cercanos (era para que la textura no se torciera en la consola): un triángulo partido junto
+            // a uno entero deja grietas en la arista que comparten.
+            let too_near = (17..20).any(|r| gte_mfc2(r) * 2 <= h);
+            let pr = st.project();
+            let near = pr.as_ref().is_some_and(|p| p.near != 0);
+            let cams = (near_on && (near || too_near)).then(|| {
+                idx.map(|i| {
+                    let v = *st.verts.add(i);
+                    gte::with(|g| g.camera([v[0], v[1], v[2]])).0
+                })
+            });
+            let clip = cams.filter(|c| near || c.iter().any(|v| v[2] * 2.0 <= h as f64));
+            if pr.is_none() && clip.is_none() {
                 load_verts(st.verts, next.verts());
                 gte_cmd(RTPT);
                 continue;
-            };
+            }
             load_verts(st.verts, next.verts());
-            let idx = poly.verts();
             let mut col = idx.map(|i| *st.colors.add(i));
             // Colores animados: con azul 0 y rojo < 0x28 (el verde no se mira), el de animColorTab[rojo].
             if anim_colors != 0 {
@@ -533,11 +578,28 @@ unsafe fn draw_polys(d: &Data, prims: *mut u8, lim: *mut u8, mdl: *const u8, ot:
                 }
             }
             if lit {
-                st.shade(st.light.as_ref().unwrap(), idx, &mut col);
+                // La quemadura, solo en los triángulos que dibujaba la consola (no en los que añade `near_clip`).
+                let l = st.light.as_ref().unwrap();
+                st.shade(l, idx, &mut col, l.burn && pr.is_some());
             }
             let code: u8 = if poly.tpage_uv2 & 0x4000 != 0 { 0x36 } else { 0x34 };
+            if clip.is_some() {
+                let tex = [
+                    poly.uv0 as u32 | ((poly.clut_uv1 & 0xFFFF) << 16),
+                    (poly.clut_uv1 >> 16) | ((poly.tpage_uv2 & 0xFFF) << 16),
+                    poly.tpage_uv2 >> 16,
+                ];
+                col[0] = (col[0] & 0x00FF_FFFF) | ((code as u32) << 24);
+                st.near_clip(idx, tex, col);
+                // El recorte ha usado el GTE: se vuelve a cargar el siguiente.
+                load_verts(st.verts, next.verts());
+                gte_cmd(RTPT);
+                continue;
+            }
+            let pr = pr.unwrap();
             if pr.near == 0 {
                 // Entero, con niebla hacia el color lejano (DPCS) si otz × 4 pasa de Scene.fogDist.
+                let raw = col;
                 if fog_dist < pr.otz << 2 {
                     for k in 0..3 {
                         let ir0 = ((pr.sz[k] as i32 - fog_dist as i32) << 1).clamp(0, 0x1000);
@@ -551,6 +613,9 @@ unsafe fn draw_polys(d: &Data, prims: *mut u8, lim: *mut u8, mdl: *const u8, ot:
                 for k in 0..3 {
                     *p.add(1 + k * 3) = col[k];
                     *p.add(2 + k * 3) = pr.sxy[k];
+                    if let Some(f) = st.fog {
+                        crate::fog::note(pr.sxy[k], col[k], raw[k], f);
+                    }
                 }
                 *p.add(3) = poly.uv0 as u32 | ((poly.clut_uv1 & 0xFFFF) << 16);
                 *p.add(6) = (poly.clut_uv1 >> 16) | ((poly.tpage_uv2 & 0xFFF) << 16);
@@ -600,4 +665,113 @@ extern "C" {
 #[no_mangle]
 pub unsafe extern "C" fn Compartment_CullTreeAsm(root: *const u8) {
     level2p__Compartment_CullTree(root)
+}
+
+/// Lo que queda de un triángulo (`pos`, en el espacio del modelo, con la rotación y la traslación del GTE cargadas) por
+/// delante de un plano cercano en el espacio de la cámara: uno o dos triángulos, o ninguno si está de espaldas (mirado
+/// en 3D: con un vértice detrás de la cámara, el NCLIP de la consola no vale) o todo detrás. Para lo que la consola
+/// descartaba o deformaba al tenerlo encima (extras.rs). Los vértices nuevos, en el borde, se interpolan en el espacio
+/// del modelo y se proyectan con el GTE (RTPS: cambia V0 y lo proyectado); son los mismos para los dos triángulos que
+/// comparten la arista si `keys` (los índices de los vértices) lo son, porque se calculan desde el de clave menor. `tex`
+/// y `rgb`, como en SubTri (las uv en los 16 bits bajos; la CLUT, la página y el código, arriba en los dos primeros).
+unsafe fn clip_near(pos: [[i16; 3]; 3], keys: [usize; 3], tex: [u32; 3], rgb: [u32; 3]) -> (usize, [SubTri; 2]) {
+    const Z_CLIP: f64 = 16.0;
+    let mut out = [SubTri::default(); 2];
+    let cam = pos.map(|p| gte::with(|g| g.camera(p)).0);
+    let [a, b, c] = cam;
+    // El signo de NCLIP cuando las tres z son positivas.
+    let det =
+        a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
+    if det <= 0.0 {
+        return (0, out);
+    }
+    let lerp8 = |x: u32, y: u32, n: usize, t: f64| {
+        (0..n).fold(0u32, |acc, k| {
+            let (p, q) = (((x >> (k * 8)) & 0xFF) as f64, ((y >> (k * 8)) & 0xFF) as f64);
+            acc | (((p + (q - p) * t).round() as u32).min(0xFF) << (k * 8))
+        })
+    };
+    let inside = |k: usize| cam[k][2] >= Z_CLIP;
+    let mut poly = [([0i16; 3], 0u32, 0u32); 4];
+    let mut n = 0;
+    for k in 0..3 {
+        let j = (k + 1) % 3;
+        if inside(k) {
+            poly[n] = (pos[k], tex[k] & 0xFFFF, rgb[k] & 0x00FF_FFFF);
+            n += 1;
+        }
+        if inside(k) != inside(j) {
+            let (p, q) = if keys[k] < keys[j] { (k, j) } else { (j, k) };
+            let t = (Z_CLIP - cam[p][2]) / (cam[q][2] - cam[p][2]);
+            let pp =
+                std::array::from_fn(|m| (pos[p][m] as f64 + (pos[q][m] as f64 - pos[p][m] as f64) * t).round() as i16);
+            poly[n] = (pp, lerp8(tex[p], tex[q], 2, t), lerp8(rgb[p], rgb[q], 3, t));
+            n += 1;
+        }
+    }
+    if n < 3 {
+        return (0, out);
+    }
+    let proj: [(u16, u32); 4] = std::array::from_fn(|k| if k < n { Draw::rtps(poly[k].0) } else { (0, 0) });
+    for (o, tri) in out.iter_mut().zip([[0, 1, 2], [0, 2, 3]]).take(n - 2) {
+        for (m, &k) in tri.iter().enumerate() {
+            o.pos[m] = poly[k].0;
+            o.sz[m] = proj[k].0;
+            o.sxy[m] = proj[k].1;
+            o.tex[m] = poly[k].1;
+            o.rgb[m] = poly[k].2;
+        }
+        o.tex[0] |= tex[0] & 0xFFFF_0000;
+        o.tex[1] |= tex[1] & 0xFFFF_0000;
+        o.rgb[0] |= rgb[0] & 0xFF00_0000;
+    }
+    (n - 2, out)
+}
+
+/// Para render.c (RenderObj_DrawTris, con PORT): un triángulo de un modelo rígido que la consola descartaba por el GTE
+/// (un vértice detrás de la cámara o demasiado cerca), recortado (`clip_near`) y enlazado en `ot` como POLY_GT3 con
+/// `cols` (el código en el byte alto del primero). Devuelve por dónde siguen las primitivas; no pasa de `end`. No cuenta
+/// como dibujado para el juego (eso decide qué objetos se ven).
+#[no_mangle]
+pub unsafe extern "C" fn port_near_model_tri(
+    prim: *mut u8,
+    end: *mut u8,
+    verts: *const Vert,
+    tri: *const u32,
+    cols: *const u32,
+    ot: *mut u32,
+) -> *mut u8 {
+    let idx = *tri.add(3);
+    let keys = [(idx & 0x3FF) as usize, ((idx >> 10) & 0x3FF) as usize, ((idx >> 20) & 0x3FF) as usize];
+    let pos = keys.map(|i| {
+        let v = *verts.add(i);
+        [v[0], v[1], v[2]]
+    });
+    let tex = [*tri, *tri.add(1), *tri.add(2) & 0xFFFF];
+    let rgb = [*cols, *cols.add(1), *cols.add(2)];
+    let (n, tris) = clip_near(pos, keys, tex, rgb);
+    let mut p = prim;
+    for t in &tris[..n] {
+        if p.add(PRIM_SIZE) > end {
+            break;
+        }
+        let w = p as *mut u32;
+        for k in 0..3 {
+            *w.add(1 + k * 3) = t.rgb[k];
+            *w.add(2 + k * 3) = t.sxy[k];
+        }
+        *w.add(3) = t.tex[0];
+        *w.add(6) = t.tex[1];
+        *w.add(9) = t.tex[2] & 0xFFFF;
+        *w = *ot | 0x0900_0000;
+        *ot = p as u32 & 0x00FF_FFFF;
+        p = p.add(PRIM_SIZE);
+    }
+    p
+}
+
+/// Para render.c: recortar lo que la consola descartaba (extras.rs).
+#[no_mangle]
+pub extern "C" fn port_near_clip() -> i32 {
+    crate::extras::near_clip() as i32
 }

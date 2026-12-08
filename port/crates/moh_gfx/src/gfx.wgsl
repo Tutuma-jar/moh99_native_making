@@ -5,13 +5,18 @@ const RAW: u32 = 0x1000000u;
 const DIRECT: u32 = 0x2000000u;
 
 const FILTER_FAR: u32 = 1u;
+const FILTER_SHARP: u32 = 2u;
+const FILTER_SMOOTH: u32 = 4u;
 
 struct DrawUni {
     size: vec2<f32>,
-    /// FILTER_FAR: las texturas lejanas, con la media de los texels que cubre cada píxel.
+    /// FILTER_FAR: las texturas lejanas, con la media de los texels que cubre cada píxel. FILTER_SHARP: de cerca, cada
+    /// texel sigue siendo un cuadrado pero con el borde suavizado (sin dientes ni parpadeo); FILTER_SMOOTH: de cerca,
+    /// bilineal (mezcla los cuatro texels más cercanos).
     flags: u32,
-    /// Píxeles de la VRAM grande por píxel de la ventana.
-    per_px: f32,
+    pad: u32,
+    /// Píxeles de la VRAM grande por píxel de la ventana, en x y en y (en panorámico no son iguales).
+    per_px: vec2<f32>,
 };
 
 @group(0) @binding(0) var<uniform> du: DrawUni;
@@ -26,6 +31,8 @@ struct VIn {
     @location(5) w: f32,
     @location(6) uvbox: u32,
     @location(7) zb: f32,
+    @location(8) fog: vec3<f32>,
+    @location(9) fogc: u32,
 };
 
 struct VOut {
@@ -35,6 +42,10 @@ struct VOut {
     @location(2) @interpolate(flat) tex: u32,
     @location(3) @interpolate(flat) win: u32,
     @location(4) @interpolate(flat) uvbox: u32,
+    /// La profundidad (con corrección de perspectiva: la de verdad en cada píxel), para la niebla.
+    @location(5) fz: f32,
+    @location(6) @interpolate(flat) fog: vec3<f32>,
+    @location(7) @interpolate(flat) fogc: u32,
 };
 
 @vertex
@@ -50,6 +61,9 @@ fn vs_draw(i: VIn) -> VOut {
     o.tex = i.tex;
     o.win = i.win;
     o.uvbox = i.uvbox;
+    o.fz = i.w;
+    o.fog = i.fog;
+    o.fogc = i.fogc;
     return o;
 }
 
@@ -109,21 +123,64 @@ fn fetch(uvf: vec2<f32>, tex: u32, win: u32, uvbox: u32) -> u32 {
 @fragment
 fn fs_draw(i: VOut) -> @location(0) vec4<f32> {
     // Cuántos texels cubre un píxel de la ventana (antes de ramificar: las derivadas, en flujo uniforme).
-    let fp = fwidth(i.uv) * du.per_px;
+    let fp = abs(dpdx(i.uv)) * du.per_px.x + abs(dpdy(i.uv)) * du.per_px.y;
     let a = alpha_for(i.tex);
+    // Niebla por píxel: el color del vértice (sin niebla) hacia el del fondo, con la curva de la consola en la
+    // profundidad de este píxel (lo que el GTE hacía en cada vértice).
+    var col = i.color;
+    if ((i.fogc & 0x1000000u) != 0u) {
+        let z = max(i.fz, 0.001);
+        let f = clamp(i.fog.x + i.fog.y / z + i.fog.z * z, 0.0, 1.0);
+        let fc = vec3<f32>(f32(i.fogc & 0xFFu), f32((i.fogc >> 8u) & 0xFFu), f32((i.fogc >> 16u) & 0xFFu));
+        col = mix(col, fc, f);
+    }
     if ((i.tex & DIRECT) != 0u) {
         let t = vram_at(u32(max(i.uv.x, 0.0)), u32(max(i.uv.y, 0.0)));
         return vec4<f32>(rgb15(t) / 31.0, 1.0);
     }
     if ((i.tex & TEXTURED) == 0u) {
-        return vec4<f32>(i.color / 255.0, a);
+        return vec4<f32>(col / 255.0, a);
     }
     var t = fetch(i.uv, i.tex, i.win, i.uvbox);
     var c = rgb15(t);
+    // De cerca (menos de un texel por píxel de la ventana): los cuatro texels más cercanos, cada uno con su peso
+    // (bilineal; en el modo nítido, solo en una franja de un píxel en el borde entre texels). La paleta se mira en cada
+    // uno, así que no se mezclan índices. Transparente si pesan más los transparentes.
+    let near = max(fp.x, fp.y) < 1.0;
+    if ((du.flags & (FILTER_SHARP | FILTER_SMOOTH)) != 0u && near) {
+        let st = i.uv - 0.5;
+        let base = floor(st);
+        var f = st - base;
+        if ((du.flags & FILTER_SMOOTH) == 0u) {
+            f = clamp((f - 0.5) / max(fp, vec2<f32>(0.001)) + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
+        }
+        var acc = vec3<f32>(0.0);
+        var cov = 0.0;
+        var any = 0u;
+        for (var k = 0; k < 4; k++) {
+            let o = vec2<f32>(f32(k & 1), f32(k >> 1u));
+            let wt = mix(1.0 - f.x, f.x, o.x) * mix(1.0 - f.y, f.y, o.y);
+            if (wt > 0.0) {
+                let s = fetch(base + o + 0.5, i.tex, i.win, i.uvbox);
+                if (s != 0u) {
+                    acc += rgb15(s) * wt;
+                    cov += wt;
+                    any = s;
+                }
+            }
+        }
+        if (cov < 0.5) {
+            discard;
+        }
+        c = acc / cov;
+        if (t == 0u) {
+            t = any;
+        }
+    }
     // Lejos (más de un texel por píxel de la ventana), la media de los texels que cubre (hasta 4×4): la textura no parpadea al
     // moverse. Si la mayoría son transparentes, transparente; la semitransparencia, la del texel del centro.
     let k = vec2<i32>(clamp(ceil(fp - 0.01), vec2<f32>(1.0), vec2<f32>(4.0)));
-    if ((du.flags & FILTER_FAR) != 0u && k.x * k.y > 1) {
+    if ((du.flags & FILTER_FAR) != 0u && k.x * k.y > 1 && !near) {
         var acc = vec3<f32>(0.0);
         var n = 0;
         var any = 0u;
@@ -155,7 +212,7 @@ fn fs_draw(i: VOut) -> @location(0) vec4<f32> {
         discard;
     }
     if ((i.tex & RAW) == 0u) {
-        c = min(c * i.color / 128.0, vec3<f32>(31.0));
+        c = min(c * col / 128.0, vec3<f32>(31.0));
     }
     return vec4<f32>(c / 31.0, a);
 }

@@ -49,6 +49,9 @@ struct V {
     /// polígonos que se tapan a propósito por el orden (molduras, marcas de bala, sangre, chispas) y solo se corrigen
     /// los que se cruzan de verdad.
     zb: f32,
+    /// Niebla por píxel (`api::Mode::fog`).
+    fog: [f32; 3],
+    fogc: u32,
 }
 
 const TEXTURED: u32 = 1 << 23;
@@ -80,11 +83,13 @@ struct Batch {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct DrawUni {
     size: [f32; 2],
-    /// 1: las texturas lejanas, filtradas (`MOH_TEXFILTER=0` las deja como en la consola).
+    /// 1: las texturas lejanas, filtradas; 2, de cerca, con el borde de cada texel suavizado; 4, de cerca, bilineales
+    /// (`MOH_TEXFILTER`: 0, como en la consola; 1, lejos y nítido, lo de siempre; 2, lejos y suave).
     flags: u32,
-    /// Píxeles de `hires` por píxel de la ventana (lo que se reduce al presentar), para filtrar las texturas lejanas
-    /// según lo que se ve.
-    per_px: f32,
+    pad: u32,
+    /// Píxeles de `hires` por píxel de la ventana (lo que se reduce al presentar), en x y en y, para filtrar las
+    /// texturas según lo que se ve.
+    per_px: [f32; 2],
 }
 
 #[repr(C)]
@@ -120,7 +125,7 @@ struct Gfx {
     disp_uni: wgpu::Buffer,
     draw_uni: wgpu::Buffer,
     draw_flags: u32,
-    per_px: f32,
+    per_px: [f32; 2],
     vbuf: wgpu::Buffer,
     verts: Vec<V>,
     batches: Vec<Batch>,
@@ -293,11 +298,16 @@ impl Gfx {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let flags = std::env::var("MOH_TEXFILTER").map_or(1, |v| (v != "0") as u32);
+        let flags = match std::env::var("MOH_TEXFILTER").as_deref().map(str::trim) {
+            Ok("0") => 0,
+            Ok("2") => 1 | 4,
+            _ => 1 | 2,
+        };
         queue.write_buffer(&draw_uni, 0, bytemuck::bytes_of(&DrawUni {
                 size: [hw as f32, hh as f32],
                 flags,
-                per_px: 1.0,
+                pad: 0,
+                per_px: [1.0, 1.0],
             }));
         let uni_entry = |binding, visibility| wgpu::BindGroupLayoutEntry {
             binding,
@@ -339,7 +349,7 @@ impl Gfx {
             bind_group_layouts: &[Some(&draw_bgl)],
             immediate_size: 0,
         });
-        let attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Uint32, 3 => Uint32, 4 => Uint32, 5 => Float32, 6 => Uint32, 7 => Float32];
+        let attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Uint32, 3 => Uint32, 4 => Uint32, 5 => Float32, 6 => Uint32, 7 => Float32, 8 => Float32x3, 9 => Uint32];
         use wgpu::{BlendFactor as F, BlendOperation as O};
         let blends = [
             None,
@@ -486,7 +496,7 @@ impl Gfx {
             disp_uni,
             draw_uni,
             draw_flags: flags,
-            per_px: 1.0,
+            per_px: [1.0, 1.0],
             vbuf,
             verts: Vec::new(),
             batches: Vec::new(),
@@ -657,6 +667,8 @@ impl Gfx {
             w: p.w,
             uvbox,
             zb,
+            fog: m.fog,
+            fogc: m.fog_color,
         };
         let build = |flags: u32| {
             vs.chunks(3).flat_map(|t| {
@@ -701,6 +713,8 @@ impl Gfx {
             w: 1.0,
             uvbox: 0,
             zb: 0.0,
+            fog: [0.0; 3],
+            fogc: 0,
         };
         let (a, b, c, d) = (p(0, 0), p(w, 0), p(0, h), p(w, h));
         self.push(PIPE_OPAQUE, sc, &[a, b, c, b, c, d]);
@@ -784,10 +798,14 @@ impl Gfx {
             let (w, h) = (width as f32, height as f32);
             let (vw, vh) = if w / h > aspect { (h * aspect, h) } else { (w, w / aspect) };
             // Para el filtro de las texturas lejanas del siguiente fotograma: cuánto se reduce.
-            let per_px = if mode == 0 { (src[3] * self.scale as f32 / vh).max(1.0) } else { 1.0 };
-            if (per_px - self.per_px).abs() > 0.01 {
+            let per_px = if mode == 0 {
+                [(src[2] * self.scale as f32 / vw).max(1.0), (src[3] * self.scale as f32 / vh).max(1.0)]
+            } else {
+                [1.0, 1.0]
+            };
+            if (per_px[0] - self.per_px[0]).abs() > 0.01 || (per_px[1] - self.per_px[1]).abs() > 0.01 {
                 self.per_px = per_px;
-                let d = DrawUni { size: [(VRAM_W as u32 * self.scale) as f32, (VRAM_H as u32 * self.scale) as f32], flags: self.draw_flags, per_px };
+                let d = DrawUni { size: [(VRAM_W as u32 * self.scale) as f32, (VRAM_H as u32 * self.scale) as f32], flags: self.draw_flags, pad: 0, per_px };
                 self.queue.write_buffer(&self.draw_uni, 0, bytemuck::bytes_of(&d));
             }
             pass.set_viewport((w - vw) / 2.0, (h - vh) / 2.0, vw, vh, 0.0, 1.0);
@@ -907,6 +925,8 @@ pub extern "C" fn gfx_fill(x: i32, y: i32, w: i32, h: i32, color: u32) {
             raw: 0,
             hud: 0,
             zbuf: -1,
+            fog: [0.0; 3],
+            fog_color: 0,
         };
         g.quad(&m, x as f32, y as f32, w as f32, h as f32, color, (0.0, 0.0));
     }

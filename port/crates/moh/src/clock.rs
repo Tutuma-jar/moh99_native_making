@@ -59,7 +59,7 @@ pub fn advance(samples: u64) {
         let real0 = *(*std::ptr::addr_of_mut!(REAL0)).get_or_insert(real);
         let target = real0 + target_since;
         if target > real {
-            std::thread::sleep(target - real);
+            crate::video::wait_until(target);
         } else if real - target > MAX_DEBT {
             REAL0 = Some(real - target_since);
         }

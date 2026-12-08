@@ -160,6 +160,10 @@ void Compartment_CullTree(TspNode *root) {
     View *view = ((CameraCtl *) g_pCameraObj->ctl)->view;
 
     inl_InitCullView(&cv, view, g_DrawCtx.viewH, g_DrawCtx.viewW);
+#ifdef PORT
+    /* Más lejos que la consola, solo para lo que se dibuja (port/crates/moh/src/extras.rs). */
+    cv.farDist = port_world_far(cv.farDist);
+#endif
     MATCH_NOP(); /* macro vacía del original (BC2): barrera para sched1, que si no adelanta la carga de la cámara */
     vis = g_VisDisabled;
     count = 0;

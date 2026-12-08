@@ -296,6 +296,49 @@ s32 RenderObj_DrawTris(RenderObj *mdl, s32 otBase, s32 bufIdx, s32 first, s32 *o
                 }
             }
         }
+#ifdef PORT
+        else if (port_near_clip()) {
+            /* Puerto nativo: lo que el GTE no supo proyectar (un vértice detrás de la cámara o demasiado cerca), que
+               la consola descartaba (el modelo se abría al pegarse a él), recortado en 3D
+               (port/crates/moh/src/game/comp.rs). En la misma entrada que tendría, nunca en la 0 ni la 1 (el arma);
+               no cuenta en `count`, que decide qué objetos se ven. */
+            u32 idx = tri->verts;
+            u32 c[3];
+            s32 z;
+
+            gte_avsz3();
+            gte_getotz(otz);
+            z = (u32) (otz * 4 - zoff + sc->zBias) >> shift;
+            if (ref != NULL && inl_RootModel(mdl)->skel != 0) {
+                RenderObj *o = inl_RootModel(mdl);
+
+                z = otz * 4 - o->zMin;
+                z = z < 0 ? 0 : z >> o->zShift;
+            }
+            if (z < 0 || z >= 0x200) {
+                z = 0x1FD;
+            }
+            if (ref != NULL) {
+                z -= 0xF;
+            }
+            if (z < 2) {
+                z = 2;
+            }
+            c[0] = cols[idx & 0x3FF];
+            c[1] = cols[(idx >> 10) & 0x3FF];
+            c[2] = cols[(idx >> 20) & 0x3FF];
+            if (first == 0 && sc->animColors != 0) {
+                u32 mask = sc->rgbMask;
+
+                ANIM_COLOR(c[0]);
+                ANIM_COLOR(c[1]);
+                ANIM_COLOR(c[2]);
+            }
+            c[0] = (c[0] & 0xFFFFFF) | ((u32) code << 24);
+            prim = port_near_model_tri(prim, end, verts, tri, c, &sc->otBase[z]);
+            inl_LoadTri(verts, tri[1].verts);
+        }
+#endif
         n--;
         tri++;
     }

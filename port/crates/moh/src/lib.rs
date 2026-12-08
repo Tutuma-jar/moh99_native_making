@@ -11,6 +11,8 @@ mod audio;
 mod clock;
 mod crash;
 mod debug;
+mod extras;
+mod fog;
 mod game;
 mod gamepad;
 mod gfx;
