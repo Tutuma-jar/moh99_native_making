@@ -550,7 +550,15 @@ pub fn polygon_pos(words: &[u32], out: &mut [VPos]) {
             x,
             y,
             w: e.w,
-            v3: if unsure || !crate::interp::current(&e.v3) { Default::default() } else { e.v3 },
+            // Lo 3D, del mismo candidato que la posición (si no, dos polígonos que comparten el vértice lo moverían a
+            // sitios distintos en los fotogramas intermedios: grietas).
+            v3: if crate::interp::current(&last.v3) {
+                last.v3
+            } else if !unsure && crate::interp::current(&e.v3) {
+                e.v3
+            } else {
+                Default::default()
+            },
             src: if e.odd {
                 Src::Odd
             } else if nc[i] > 1 {
@@ -660,6 +668,7 @@ pub fn wide() -> bool {
 pub fn on_overlay(file: &str) {
     fullview_overlay(file);
     crate::interp::on_overlay(file);
+    crate::psx::gpu::on_overlay(file == "LEVEL.BIN" || file == "LEVEL2P.BIN");
     // Búfer de profundidad: solo en los niveles (en la shell las tablas son otras); MOH_DEPTH=0 lo quita.
     let depth = std::env::var("MOH_DEPTH").map_or(true, |v| v != "0");
     unsafe { DEPTH_ON = depth && (file == "LEVEL.BIN" || file == "LEVEL2P.BIN") };

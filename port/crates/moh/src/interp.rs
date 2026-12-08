@@ -125,6 +125,7 @@ struct State {
 }
 
 static mut ST: Option<Box<State>> = None;
+static mut DIAG: [f64; 6] = [0.0; 6];
 
 fn st() -> &'static mut State {
     unsafe {
@@ -269,6 +270,9 @@ pub fn frame_end() {
             f.tags.len()
         );
     }
+    if s.log && f.id % 150 == 0 {
+        unsafe { crate::log!("interp: triángulos 3D/mixtos/2D {:?}", *addr_of_mut!(DIAG)); *addr_of_mut!(DIAG) = [0.0; 6]; }
+    }
     s.building += 1;
     s.cur = None;
     s.tags.clear();
@@ -299,6 +303,20 @@ pub fn rec_tris(m: &Mode, vs: &[Vert], v3: &[V3], entry: Option<u32>, persp: boo
     f.verts.extend_from_slice(vs);
     f.v3.extend_from_slice(v3);
     f.ops.push(Op::Tris { m: *m, start, n: vs.len() as u32, entry, persp });
+    if s.log {
+        if let Some(e) = entry.filter(|e| (2..=0x1FD).contains(e)) {
+            for (t, t3) in vs.chunks(3).zip(v3.chunks(3)) {
+                let n3 = t3.iter().filter(|v| v.kind != NONE).count();
+                let area = ((t[1].x - t[0].x) * (t[2].y - t[0].y) - (t[2].x - t[0].x) * (t[1].y - t[0].y)).abs() / 2.0;
+                let k = if n3 == 3 { 0 } else if n3 == 0 { 2 } else { 1 };
+                unsafe { (*addr_of_mut!(DIAG))[k] += 1.0 };
+                unsafe { (*addr_of_mut!(DIAG))[3 + k] += area as f64 };
+                if k == 1 && area > 2000.0 {
+                    crate::log!("interp: mixto entrada {e:#x} área {area:.0} 3D {n3} tipos {:?} xy {:?}", t3.iter().map(|v| v.kind).collect::<Vec<_>>(), t.iter().map(|v| (v.x as i32, v.y as i32)).collect::<Vec<_>>());
+                }
+            }
+        }
+    }
     if let Some(e) = entry.filter(|e| (2..=0x1FD).contains(e)) {
         for v in v3 {
             if v.kind == WORLD {
@@ -514,7 +532,7 @@ impl Ctx<'_> {
             SKY => (mul(&self.rot_b, v.c), v.h * hk),
             OBJ | VIEW if !from_a => {
                 let tb = &self.b.tags[v.tag as usize];
-                let other = self.a_tags.get(&tb.id).map(|&i| &self.a.tags[i]).filter(|ta| ta.count == tb.count);
+                let other = self.a_tags.get(&tb.id).map(|&i| &self.a.tags[i]).filter(|ta| ta.count == tb.count && v.ord < ta.count);
                 let ca = other.map(|ta| self.a.pos[(ta.start + v.ord) as usize]);
                 if v.kind == VIEW {
                     (ca.map_or(v.c, |ca| lerp3(ca, v.c, self.t)), v.h)
@@ -573,6 +591,9 @@ fn draw(a: &Frame, b: &Frame, t: f32) {
         crate::gfx::fill(x + d.0, y + d.1, w, h, c);
     }
     let mut gap_done = false;
+    let mut rebuilt = HashMap::new();
+    let mut seen = HashMap::new();
+    let mut cracks = (0u32, 0u32);
     let mut out = Vec::with_capacity(64);
     for op in &b.ops {
         let entry = match op {
@@ -588,11 +609,26 @@ fn draw(a: &Frame, b: &Frame, t: f32) {
                 let (s, n) = (*start as usize, *n as usize);
                 let (vs, v3) = (&b.verts[s..s + n], &b.v3[s..s + n]);
                 out.clear();
-                let all3d = v3.iter().all(|v| v.kind != NONE);
-                if all3d && !matches!(entry, Some(0)) {
+                let any3d = v3.iter().any(|v| v.kind != NONE);
+                let world = entry.is_some_and(|e| (1..=0x1FD).contains(&e));
+                if (any3d || (*persp && entry.is_some_and(|e| (2..=0x1FD).contains(&e)))) && world {
                     for (tri, tri3) in vs.as_chunks::<3>().0.iter().zip(v3.as_chunks::<3>().0) {
+                        let tri3 = complete(b, tri, tri3, *persp, cx.wide, &mut rebuilt);
                         let p = [0, 1, 2].map(|i| cx.place(&tri3[i], false));
-                        emit(&cx, tri, &p, tri3, *persp, a.off, &mut out);
+                        if st().log {
+                            for i in 0..3 {
+                                if p[i].0[2] >= Z_NEAR {
+                                    let q = cx.project(p[i].0, p[i].1, tri3[i].of, a.off);
+                                    let key = (tri[i].x.to_bits(), tri[i].y.to_bits(), m.zbuf.is_some());
+                                    let e = seen.entry(key).or_insert(q);
+                                    cracks.1 += 1;
+                                    if (e.0 - q.0).abs() > 0.01 || (e.1 - q.1).abs() > 0.01 {
+                                        cracks.0 += 1;
+                                    }
+                                }
+                            }
+                        }
+                        emit(&cx, tri, &p, &tri3, *persp, a.off, &mut out);
                     }
                 } else {
                     // 2D (o a medias): movido entero con la cámara.
@@ -616,6 +652,38 @@ fn draw(a: &Frame, b: &Frame, t: f32) {
         }
     }
     crate::gfx::end_draw(false);
+    if st().log && cracks.0 > 0 {
+        crate::log!("interp: grietas {} de {} vértices en {} → {}", cracks.0, cracks.1, a.id, b.id);
+    }
+}
+
+/// Los vértices de un triángulo de B de los que el GTE no dejó lo 3D (la tabla de `gfx::note_sxy` no los encontró:
+/// cerca y fuera de la pantalla, muchos caen en el mismo valor recortado), rehechos desde su posición en pantalla y su
+/// profundidad (la de la primitiva si va con perspectiva; si no, la media de los que sí se saben), como los de su
+/// mismo triángulo. Sin emparejar con A (`ord` fuera de rango).
+#[allow(clippy::type_complexity)]
+fn complete(b: &Frame, tri: &[Vert; 3], v3: &[V3; 3], persp: bool, wide: bool, rebuilt: &mut HashMap<(u32, u32), V3>) -> [V3; 3] {
+    let known: Vec<&V3> = v3.iter().filter(|v| v.kind != NONE).collect();
+    let mean_z = if known.is_empty() { None } else { Some(known.iter().map(|v| v.c[2]).sum::<f32>() / known.len() as f32) };
+    let sib = known.first().copied();
+    [0, 1, 2].map(|i| {
+        if v3[i].kind != NONE {
+            return v3[i];
+        }
+        // El mismo vértice en todos los polígonos que lo comparten (si no, grietas).
+        let key = (tri[i].x.to_bits(), tri[i].y.to_bits());
+        if let Some(v) = rebuilt.get(&key) {
+            return *v;
+        }
+        let (kind, tag, h, of) = sib.map_or((WORLD, 0, b.cam.h, b.of), |s| (s.kind, s.tag, s.h, s.of));
+        let z = if persp && tri[i].w.is_finite() && tri[i].w > 0.0 { tri[i].w } else { mean_z.unwrap_or(1.0) };
+        let kx = if wide { 0.75 } else { 1.0 };
+        let (px, py) = (tri[i].x - b.off.0 as f32 - of[0], tri[i].y - b.off.1 as f32 - of[1]);
+        let c = [px * z / (h * kx), py * z / h, z];
+        let v = V3 { frame: b.id, kind, tag, ord: u32::MAX, c, h, of };
+        rebuilt.insert(key, v);
+        v
+    })
 }
 
 /// El escenario de A, opaco, con la cámara intermedia.
