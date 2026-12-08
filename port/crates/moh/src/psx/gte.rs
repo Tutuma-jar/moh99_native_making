@@ -56,7 +56,26 @@ pub fn load(s: &Gte) {
 
 #[no_mangle]
 pub extern "C" fn port_gte_mtc2(reg: u32, val: u32) {
+    if (12..=15).contains(&reg) {
+        crate::gfx::note_sxy_write(reg);
+    }
     GTE.with(|g| g.borrow_mut().write_data(reg, val));
+}
+/// SWC2 de un registro SXY (12-14) a memoria: como `*dst = port_gte_mfc2(reg)`, y apunta dónde cae de verdad ese
+/// vértice para que la GPU no tenga que adivinarlo por su posición entera (gfx::vert_exact).
+///
+/// # Safety
+/// `dst` apunta a una palabra escribible.
+#[no_mangle]
+pub unsafe extern "C" fn port_gte_stsxy(dst: *mut u32, reg: u32) {
+    let v = port_gte_mfc2(reg);
+    dst.write_unaligned(v);
+    crate::gfx::note_store(dst as usize, reg, v);
+}
+/// El C copió a `dst` la palabra de posición que guardó en `src` con `port_gte_stsxy`: la posición exacta va con ella.
+#[no_mangle]
+pub extern "C" fn port_gte_sxy_moved(dst: *mut u32, src: *const u32) {
+    crate::gfx::note_moved(dst as usize, src as usize);
 }
 #[no_mangle]
 pub extern "C" fn port_gte_mfc2(reg: u32) -> u32 {
@@ -435,6 +454,8 @@ impl Gte {
             let ty = self.ofy as f64 / 65536.0 + cam[1] as f64 * k;
             crate::gfx::note_sxy(key, tx, ty, w, true, v3);
             crate::gfx::note_last(tx as f32, ty as f32, w as f32, v3);
+        } else {
+            crate::gfx::note_last_none();
         }
         if last {
             let m0 = div * self.dqa as i64 + self.dqb as i64;

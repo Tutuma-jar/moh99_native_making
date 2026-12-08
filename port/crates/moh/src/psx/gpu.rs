@@ -440,6 +440,7 @@ impl Gpu {
                 let mut k = 0;
                 let mut clut = 0;
                 let mut words = [0u32; 4];
+                let mut addrs = [0usize; 4];
                 for (vi, vx) in vs.iter_mut().enumerate().take(n) {
                     let cw = if vi == 0 || !gouraud {
                         c[0]
@@ -450,6 +451,7 @@ impl Gpu {
                     let (r, g, b) = col(cw);
                     k += 1;
                     let xy = c[k];
+                    addrs[vi] = if self.pkt != 0 { self.pkt + k * 4 } else { 0 };
                     vx.x = sx11(xy & 0xFFFF) + self.ox;
                     vx.y = sx11(xy >> 16) + self.oy;
                     vx.r = r;
@@ -471,6 +473,14 @@ impl Gpu {
                 }
                 let mut pos = [crate::gfx::VPos::default(); 4];
                 crate::gfx::polygon_pos(&words[..n], &mut pos[..n]);
+                // Los vértices que el C guardó desde el GTE (port_gte_stsxy) dicen dónde caen de verdad.
+                for i in 0..n {
+                    if addrs[i] != 0 {
+                        if let Some(e) = crate::gfx::vert_exact(addrs[i], words[i]) {
+                            pos[i] = e;
+                        }
+                    }
+                }
                 crate::gfx::sprite_subpixel(&words[..n], &mut pos[..n]);
                 // Los triángulos que recorta comp.rs dicen sus posiciones exactas (las de la tabla pueden estar
                 // recortadas a ±1023 y repetidas).

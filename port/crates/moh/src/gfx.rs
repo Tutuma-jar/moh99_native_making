@@ -477,6 +477,11 @@ struct Exact {
     prev: std::collections::HashMap<usize, ([u32; 3], [VPos; 3])>,
     /// La última proyección del GTE (`note_last`).
     last: VPos,
+    /// Las tres últimas, de la más antigua a la última (None: detrás de la cámara): las de un RTPT.
+    last3: [Option<VPos>; 3],
+    /// Palabras de posición que el C guardó desde el GTE (`port_gte_stsxy`): dirección -> (palabra, posición exacta).
+    vcur: std::collections::HashMap<usize, (u32, VPos)>,
+    vprev: std::collections::HashMap<usize, (u32, VPos)>,
 }
 
 static mut EXACT: Option<Exact> = None;
@@ -490,7 +495,82 @@ pub fn note_last(x: f32, y: f32, w: f32, v3: crate::interp::V3) {
     if !active() {
         return;
     }
-    exact_st().last = VPos { x, y, w, src: Src::Odd, v3 };
+    let s = exact_st();
+    s.last = VPos { x, y, w, src: Src::Odd, v3 };
+    s.last3 = [s.last3[1], s.last3[2], Some(s.last)];
+}
+
+/// El GTE acaba de proyectar un vértice detrás de la cámara (sin posición).
+pub fn note_last_none() {
+    if !active() {
+        return;
+    }
+    let s = exact_st();
+    s.last3 = [s.last3[1], s.last3[2], None];
+}
+
+/// Alguien escribió un registro SXY del GTE a mano (MTC2 12-15): esa entrada ya no es una proyección.
+pub fn note_sxy_write(reg: u32) {
+    if !active() {
+        return;
+    }
+    let s = exact_st();
+    match reg {
+        12..=14 => s.last3[reg as usize - 12] = None,
+        _ => s.last3 = [s.last3[1], s.last3[2], None],
+    }
+}
+
+/// El C guardó el registro SXY `reg` (12-14) del GTE, que vale `word`, en `addr`.
+pub fn note_store(addr: usize, reg: u32, word: u32) {
+    if !active() {
+        return;
+    }
+    let s = exact_st();
+    match s.last3.get(reg.wrapping_sub(12) as usize).copied().flatten() {
+        Some(p) => {
+            s.vcur.insert(addr, (word, p));
+        }
+        None => {
+            s.vcur.remove(&addr);
+        }
+    }
+}
+
+/// La palabra de posición de `src` se copió a `dst`.
+pub fn note_moved(dst: usize, src: usize) {
+    if !active() {
+        return;
+    }
+    let s = exact_st();
+    match s.vcur.get(&src).copied() {
+        Some(e) => {
+            s.vcur.insert(dst, e);
+        }
+        None => {
+            s.vcur.remove(&dst);
+        }
+    }
+}
+
+/// La posición exacta del vértice cuya palabra de posición está en `addr`, si el C la guardó desde el GTE y no ha
+/// cambiado.
+pub fn vert_exact(addr: usize, word: u32) -> Option<VPos> {
+    let s = exact_st();
+    let &(w, p) = s.vcur.get(&addr).or_else(|| s.vprev.get(&addr))?;
+    // La GPU mira 11 bits de cada coordenada.
+    (w & 0x07FF_07FF == word & 0x07FF_07FF && p.w > 0.0).then_some(p)
+}
+
+/// La última proyección del GTE, si cayó delante de la cámara.
+pub fn last_one() -> Option<VPos> {
+    exact_st().last3[2]
+}
+
+/// Las tres últimas proyecciones del GTE (las de un RTPT, en orden), si todas cayeron delante de la cámara.
+pub fn last3_exact() -> Option<[VPos; 3]> {
+    let l = exact_st().last3;
+    Some([l[0]?, l[1]?, l[2]?])
 }
 
 /// La última proyección del GTE (`note_last`).
@@ -522,6 +602,10 @@ pub fn exact_rotate() {
     if !s.cur.is_empty() || !s.prev.is_empty() {
         std::mem::swap(&mut s.cur, &mut s.prev);
         s.cur.clear();
+    }
+    if !s.vcur.is_empty() || !s.vprev.is_empty() {
+        std::mem::swap(&mut s.vcur, &mut s.vprev);
+        s.vcur.clear();
     }
 }
 

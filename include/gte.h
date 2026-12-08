@@ -65,6 +65,8 @@ typedef struct {
  */
 void port_gte_mtc2(u32 reg, u32 val);
 u32 port_gte_mfc2(u32 reg);
+void port_gte_stsxy(u32 *dst, u32 reg); /* *dst = SXYn, y apunta la posición exacta del vértice */
+void port_gte_sxy_moved(u32 *dst, const u32 *src); /* el SXY de src se copió a dst: su posición exacta también */
 void port_gte_ctc2(u32 reg, u32 val);
 u32 port_gte_cfc2(u32 reg);
 void port_gte_cmd(u32 op);
@@ -74,6 +76,7 @@ void port_gte_cmd(u32 op);
 #define GTE_S16(p, off) ((u32) (s32) * (s16 *) ((u8 *) (p) + (off)))
 #define GTE_MTC2(v, n) port_gte_mtc2((n), (u32) (v))
 #define GTE_CTC2(v, n) port_gte_ctc2((n), (u32) (v))
+#define GTE_SXY(p, off, n) port_gte_stsxy((u32 *) ((u8 *) (p) + (off)), (n))
 
 #define gte_SetRotMatrix(r0) do { GTE_CTC2(GTE_W32(r0, 0), 0); GTE_CTC2(GTE_W32(r0, 4), 1); \
     GTE_CTC2(GTE_W32(r0, 8), 2); GTE_CTC2(GTE_W32(r0, 12), 3); GTE_CTC2(GTE_W32(r0, 16), 4); } while (0)
@@ -106,8 +109,8 @@ void port_gte_cmd(u32 op);
 #define gte_dpct() port_gte_cmd(0x0F8002A)
 #define gte_getotz(r0) ((r0) = port_gte_mfc2(7))
 #define gte_getmac0(r0) ((r0) = port_gte_mfc2(24))
-#define gte_stsxy3_gt3(r0) do { GTE_W32(r0, 8) = port_gte_mfc2(12); GTE_W32(r0, 0x14) = port_gte_mfc2(13); \
-    GTE_W32(r0, 0x20) = port_gte_mfc2(14); } while (0)
+#define gte_stsxy3_gt3(r0) do { GTE_SXY(r0, 8, 12); GTE_SXY(r0, 0x14, 13); \
+    GTE_SXY(r0, 0x20, 14); } while (0)
 #define gte_ldrgb3c(r0, r1, r2) do { GTE_MTC2(GTE_W32(r0, 0), 20); GTE_MTC2(GTE_W32(r1, 0), 21); \
     GTE_MTC2(GTE_W32(r2, 0), 22); GTE_MTC2(GTE_W32(r2, 0), 6); } while (0)
 #define gte_strgb3_gt3(r0) do { GTE_W32(r0, 4) = port_gte_mfc2(20); GTE_W32(r0, 0x10) = port_gte_mfc2(21); \
@@ -119,16 +122,16 @@ void port_gte_cmd(u32 op);
 #define gte_strgb3(r0, r1, r2) do { GTE_W32(r0, 0) = port_gte_mfc2(20); GTE_W32(r1, 0) = port_gte_mfc2(21); \
     GTE_W32(r2, 0) = port_gte_mfc2(22); } while (0)
 #define gte_ldrgb(r0) GTE_MTC2(GTE_W32(r0, 0), 6)
-#define gte_stsxy3_m(r0, r1, r2) do { *(u32 *) &(r0) = port_gte_mfc2(12); *(u32 *) &(r1) = port_gte_mfc2(13); \
-    *(u32 *) &(r2) = port_gte_mfc2(14); } while (0)
+#define gte_stsxy3_m(r0, r1, r2) do { port_gte_stsxy((u32 *) &(r0), 12); port_gte_stsxy((u32 *) &(r1), 13); \
+    port_gte_stsxy((u32 *) &(r2), 14); } while (0)
 #define gte_ldopv1SV(r0) do { GTE_CTC2(GTE_S16(r0, 0), 0); GTE_CTC2(GTE_S16(r0, 2), 2); GTE_CTC2(GTE_S16(r0, 4), 4); } while (0)
 #define gte_ldopv2SV(r0) do { GTE_MTC2(GTE_S16(r0, 0), 9); GTE_MTC2(GTE_S16(r0, 2), 10); GTE_MTC2(GTE_S16(r0, 4), 11); } while (0)
 #define gte_op12() port_gte_cmd(0x178000C)
 #define gte_rtps() port_gte_cmd(0x0180001)
-#define gte_stsxy(r0) (GTE_W32(r0, 0) = port_gte_mfc2(14))
+#define gte_stsxy(r0) GTE_SXY(r0, 0, 14)
 #define gte_rtpt() port_gte_cmd(0x0280030)
-#define gte_stsxy3(r0, r1, r2) do { GTE_W32(r0, 0) = port_gte_mfc2(12); GTE_W32(r1, 0) = port_gte_mfc2(13); \
-    GTE_W32(r2, 0) = port_gte_mfc2(14); } while (0)
+#define gte_stsxy3(r0, r1, r2) do { GTE_SXY(r0, 0, 12); GTE_SXY(r1, 0, 13); \
+    GTE_SXY(r2, 0, 14); } while (0)
 #define gte_ldlvl(r0) do { GTE_MTC2(GTE_W32(r0, 0), 9); GTE_MTC2(GTE_W32(r0, 4), 10); GTE_MTC2(GTE_W32(r0, 8), 11); } while (0)
 #define gte_sqr0() port_gte_cmd(0x0A00428)
 #define gte_ldsvrtrow0(r0) do { GTE_CTC2(GTE_W32(r0, 0), 0); GTE_CTC2(GTE_W32(r0, 4), 1); } while (0)
@@ -149,8 +152,8 @@ void port_gte_cmd(u32 op);
 #define gte_ctc2_n(r0, n) GTE_CTC2(r0, n)
 #define gte_ctc2_2(r0, n, m) do { GTE_CTC2(r0, n); GTE_CTC2(r0, m); } while (0)
 #define gte_getsz3(a, b, c) do { (a) = port_gte_mfc2(17); (b) = port_gte_mfc2(18); (c) = port_gte_mfc2(19); } while (0)
-#define gte_stsxy3_at(r0, o0, o1, o2) do { GTE_W32(r0, o0) = port_gte_mfc2(12); GTE_W32(r0, o1) = port_gte_mfc2(13); \
-    GTE_W32(r0, o2) = port_gte_mfc2(14); } while (0)
+#define gte_stsxy3_at(r0, o0, o1, o2) do { GTE_SXY(r0, o0, 12); GTE_SXY(r0, o1, 13); \
+    GTE_SXY(r0, o2, 14); } while (0)
 #define gte_sqr_r(a, b, c) do { GTE_MTC2(a, 9); GTE_MTC2(b, 10); GTE_MTC2(c, 11); port_gte_cmd(0x0A00428); } while (0)
 #define gte_sqr_r2(a, b) do { GTE_MTC2(a, 9); GTE_MTC2(a, 10); GTE_MTC2(b, 11); port_gte_cmd(0x0A00428); } while (0)
 #define gte_ldv0_r(xy, z) do { GTE_MTC2(xy, 0); GTE_MTC2(z, 1); } while (0)

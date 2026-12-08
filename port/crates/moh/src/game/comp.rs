@@ -57,6 +57,8 @@ impl CompPoly {
 
 /// Un vértice del compartimento: x, y, z y relleno.
 type Vert = [i16; 4];
+/// Un vértice de la partición: posición, profundidad proyectada, SXY, uv, color y, si se sabe, su posición exacta.
+type SubVert = ([i16; 3], u16, u32, u32, u32, Option<crate::gfx::VPos>);
 
 /// Un triángulo de la partición (SubTri de game_80010000.c): posición, profundidad proyectada, posición en pantalla,
 /// textura (uv en los 16 bits bajos; en el 0, la CLUT arriba; en el 1, la página) y color (en el 0, el código arriba).
@@ -272,6 +274,9 @@ impl Draw {
         *p.add(3) = t.tex[0];
         *p.add(6) = t.tex[1];
         *p.add(9) = t.tex[2] & 0xFFFF;
+        if let Some(ex) = t.ex {
+            crate::gfx::note_exact(self.prim as usize + 4, t.sxy, ex);
+        }
         self.link(self.prim, otz as u32);
         self.prim = self.prim.add(PRIM_SIZE);
     }
@@ -299,21 +304,22 @@ impl Draw {
     }
 
     /// El punto medio de dos vértices del triángulo, proyectado, con su uv y su color.
-    fn mid(t: &SubTri, a: usize, b: usize) -> ([i16; 3], u16, u32, u32, u32) {
+    fn mid(t: &SubTri, a: usize, b: usize) -> SubVert {
         let pos: [i16; 3] = std::array::from_fn(|k| ((t.pos[a][k] as i32 + t.pos[b][k] as i32) >> 1) as i16);
         let (sz, sxy) = Self::rtps(pos);
+        let ex = crate::gfx::last_one();
         let (ua, ub) = (t.tex[a] & 0xFFFF, t.tex[b] & 0xFFFF);
         let uv = (((ua & 0xFF) + (ub & 0xFF)) >> 1) | ((((ua >> 8) + (ub >> 8)) >> 1) << 8);
         let rgb = (0..3).fold(0, |acc, k| {
             let s = k * 8;
             acc | ((((t.rgb[a] >> s) & 0xFF) + ((t.rgb[b] >> s) & 0xFF)) >> 1) << s
         });
-        (pos, sz, sxy, uv, rgb)
+        (pos, sz, sxy, uv, rgb, ex)
     }
 
     /// Un triángulo hecho de tres puntos (posición, SZ, pantalla, uv, color), con la CLUT, la página y el código del de
     /// partida.
-    fn child(t: &SubTri, p: [([i16; 3], u16, u32, u32, u32); 3]) -> SubTri {
+    fn child(t: &SubTri, p: [SubVert; 3]) -> SubTri {
         let mut c = SubTri::default();
         for k in 0..3 {
             c.pos[k] = p[k].0;
@@ -325,11 +331,12 @@ impl Draw {
         c.tex[0] |= t.tex[0] & 0xFFFF_0000;
         c.tex[1] |= t.tex[1] & 0xFFFF_0000;
         c.rgb[0] = (c.rgb[0] & 0x00FF_FFFF) | (t.rgb[0] & 0xFF00_0000);
+        c.ex = (|| Some([p[0].5?, p[1].5?, p[2].5?]))();
         c
     }
 
-    fn corner(t: &SubTri, i: usize) -> ([i16; 3], u16, u32, u32, u32) {
-        (t.pos[i], t.sz[i], t.sxy[i], t.tex[i], t.rgb[i])
+    fn corner(t: &SubTri, i: usize) -> SubVert {
+        (t.pos[i], t.sz[i], t.sxy[i], t.tex[i], t.rgb[i], t.ex.map(|e| e[i]))
     }
 
     /// Un solo vértice cerca, A (y luego B y C en orden): A-mAB-mAC, mAB-B-mAC y B-C-mAC. Cada uno se vuelve a partir
@@ -373,7 +380,7 @@ impl Draw {
         let mbc = Self::mid(t, b, c);
         let mab = Self::mid(t, a, b);
         let (pa, pb, pc) = (Self::corner(t, a), Self::corner(t, b), Self::corner(t, c));
-        let near = |m: &([i16; 3], u16, u32, u32, u32)| ((m.1 as u32) < self.near4) as u32;
+        let near = |m: &SubVert| ((m.1 as u32) < self.near4) as u32;
         let (n_ac, n_ab, n_bc) = (near(&mac), near(&mab), near(&mbc));
         let s0 = Self::child(t, [pa, mab, mac]);
         let s1 = Self::child(t, [mab, pb, mbc]);
@@ -420,11 +427,7 @@ impl Draw {
             // la media como la consola: aquí no se parte, y un triángulo largo del suelo iría entero muy atrás; con la
             // holgura del búfer de profundidad por entrada, lo de detrás (la base de un muro) le ganaba de cerca.
             let m = t.sz.iter().copied().min().unwrap_or(0).max(32);
-            let at = self.prim;
             self.emit(t, [m; 3]);
-            if let (Some(ex), true) = (t.ex, self.prim != at) {
-                crate::gfx::note_exact(at as usize + 4, t.sxy, ex);
-            }
             // Sin niebla, como los partidos de la consola; por píxel, con la suya.
             if let Some(f) = self.fog {
                 for k in 0..3 {
@@ -562,6 +565,9 @@ unsafe fn draw_polys(d: &Data, prims: *mut u8, lim: *mut u8, mdl: *const u8, ot:
             // a uno entero deja grietas en la arista que comparten.
             let too_near = (17..20).any(|r| gte_mfc2(r) * 2 <= h);
             let pr = st.project();
+            // Dónde caen de verdad sus tres vértices (las tres proyecciones de su RTPT), para el renderizador por GPU:
+            // buscarlos por su SXY falla cuando otro vértice, a menudo lejano, cae en el mismo píxel.
+            let ex3 = pr.as_ref().and_then(|p| exact_corners(p.sxy));
             let near = pr.as_ref().is_some_and(|p| p.near != 0);
             let cams = (near_on && (near || too_near)).then(|| {
                 idx.map(|i| {
@@ -630,12 +636,15 @@ unsafe fn draw_polys(d: &Data, prims: *mut u8, lim: *mut u8, mdl: *const u8, ot:
                 *p.add(6) = (poly.clut_uv1 >> 16) | ((poly.tpage_uv2 & 0xFFF) << 16);
                 *(p.add(9) as *mut u16) = (poly.tpage_uv2 >> 16) as u16;
                 *(st.prim.add(7)) = code;
+                if let Some(e) = ex3 {
+                    crate::gfx::note_exact(st.prim as usize + 4, pr.sxy, e);
+                }
                 st.link(st.prim, pr.otz);
                 st.prim = st.prim.add(PRIM_SIZE);
                 gte_cmd(RTPT);
             } else {
                 // Con vértices muy cerca: se parte (sin niebla).
-                let mut t = SubTri { sz: pr.sz, sxy: pr.sxy, rgb: col, ..Default::default() };
+                let mut t = SubTri { sz: pr.sz, sxy: pr.sxy, rgb: col, ex: ex3, ..Default::default() };
                 for k in 0..3 {
                     let v = *st.verts.add(idx[k]);
                     t.pos[k] = [v[0], v[1], v[2]];
@@ -652,6 +661,22 @@ unsafe fn draw_polys(d: &Data, prims: *mut u8, lim: *mut u8, mdl: *const u8, ot:
         }
     }
     st.prim
+}
+
+/// Las tres últimas proyecciones del GTE, si son las de este triángulo: cada una cae en el píxel de su SXY (o, si el
+/// GTE la recortó, fuera de la pantalla como su SXY). Si no, nada (se buscan por el SXY como siempre).
+fn exact_corners(sxy: [u32; 3]) -> Option<[crate::gfx::VPos; 3]> {
+    if !crate::gfx::active() {
+        return None;
+    }
+    let e = crate::gfx::last3_exact()?;
+    let ok = (0..3).all(|k| {
+        let (sx, sy) = (s16_lo(sxy[k]) as f32, s16_hi(sxy[k]) as f32);
+        let clipped = |v: f32| v <= -1024.0 || v >= 1023.0;
+        let fits = |p: f32, s: f32| clipped(s) || (p - s).abs() < 1.0;
+        e[k].w > 0.0 && fits(e[k].x, sx) && fits(e[k].y, sy)
+    });
+    ok.then_some(e)
 }
 
 #[no_mangle]

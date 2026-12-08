@@ -507,6 +507,11 @@ s32 RenderObj_DrawSkinMesh(RenderObj *mdl, s32 ot, s32 unused, s32 direct) {
                 prim->xy0 = SV_XY(v0);
                 prim->xy1 = SV_XY(v1);
                 prim->xy2 = SV_XY(v2);
+#ifdef PORT
+                port_gte_sxy_moved((u32 *) &prim->xy0, (u32 *) v0);
+                port_gte_sxy_moved((u32 *) &prim->xy1, (u32 *) v1);
+                port_gte_sxy_moved((u32 *) &prim->xy2, (u32 *) v2);
+#endif
                 if (fog != 0) {
                     gte_ldrgb3c(&c0, &c1, &c2);
                     gte_dpct();
@@ -686,6 +691,11 @@ s32 RenderObj_DrawSkinMeshAlpha(RenderObj *mdl, s32 ot, s32 unused, s32 direct) 
                 prim->xy0 = SV_XY(v0);
                 prim->xy1 = SV_XY(v1);
                 prim->xy2 = SV_XY(v2);
+#ifdef PORT
+                port_gte_sxy_moved((u32 *) &prim->xy0, (u32 *) v0);
+                port_gte_sxy_moved((u32 *) &prim->xy1, (u32 *) v1);
+                port_gte_sxy_moved((u32 *) &prim->xy2, (u32 *) v2);
+#endif
                 if (fog != 0) {
                     gte_ldrgb3c(&c0, &c1, &c2);
                     gte_dpct();
@@ -898,6 +908,11 @@ s32 RenderObj_DrawPartTris(RenderObj *mdl, s32 otBase, s32 bufIdx, s32 first, s3
             count++;
         }
         inl_Copy3(&prim->xy0, &prim->xy1, &prim->xy2, &xy[0], &xy[1], &xy[2]);
+#ifdef PORT
+        port_gte_sxy_moved((u32 *) &prim->xy0, (u32 *) &xy[0]);
+        port_gte_sxy_moved((u32 *) &prim->xy1, (u32 *) &xy[1]);
+        port_gte_sxy_moved((u32 *) &prim->xy2, (u32 *) &xy[2]);
+#endif
         prim++;
     }
     if (outZ != NULL) {
