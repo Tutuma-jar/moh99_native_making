@@ -472,6 +472,9 @@ impl Gpu {
                     hv[vi] = crate::gfx::Vert { x: 0.0, y: 0.0, color: cw & 0xFF_FFFF, u: vx.u as f32, v: vx.v as f32, w: 1.0, c: [0.0; 3] };
                 }
                 let mut pos = [crate::gfx::VPos::default(); 4];
+                // Vértices que vienen de los modelos del C (port_gte_stsxy): solo esos se recortan contra el plano cercano
+                // aquí; el escenario ya lo recorta comp.rs.
+                let mut from_c = [false; 4];
                 // Lo 2D que el juego pone en píxeles fijos (las bandas del cielo, gfx::plain) va donde dice: si una
                 // esquina coincide con el píxel de un vértice 3D, no debe tomar su posición (abría rayas negras).
                 if crate::gfx::plain(self.pkt) {
@@ -486,6 +489,7 @@ impl Gpu {
                         if addrs[i] != 0 {
                             if let Some(e) = crate::gfx::vert_exact(addrs[i], words[i]) {
                                 pos[i] = e;
+                                from_c[i] = true;
                             }
                         }
                     }
@@ -495,6 +499,7 @@ impl Gpu {
                     if n == 3 {
                         if let Some(e) = crate::gfx::exact(self.pkt, &words[..3]) {
                             pos[..3].copy_from_slice(&e);
+                            from_c = [false; 4];
                         }
                     }
                 }
@@ -568,12 +573,16 @@ impl Gpu {
                         // el plano cercano con su posición en el espacio de la cámara; sin ella, fuera (la consola lo
                         // pintaba con los vértices en el borde, estirado por toda la pantalla).
                         let near = |i: usize| pos[i].proj[0] * NEAR_K;
-                        if known && t.iter().any(|&i| pos[i].w < near(i)) {
+                        if known && t.iter().all(|&i| from_c[i]) && t.iter().any(|&i| pos[i].w < near(i)) {
                             if t.iter().all(|&i| pos[i].proj[0] > 0.0) {
                                 let (o, o3) = near_clip(t.map(|i| (hv[i], pos[i])), (self.ox, self.oy));
                                 out.extend(o);
                                 out3.extend(o3);
                             }
+                            continue;
+                        }
+                        // Un vértice detrás de la cámara en algo que no se recorta aquí: no hay dónde ponerlo.
+                        if known && t.iter().any(|&i| pos[i].w <= 0.0) {
                             continue;
                         }
                         if big_ok || fits(t) {

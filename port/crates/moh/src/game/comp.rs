@@ -307,7 +307,7 @@ impl Draw {
     fn mid(t: &SubTri, a: usize, b: usize) -> SubVert {
         let pos: [i16; 3] = std::array::from_fn(|k| ((t.pos[a][k] as i32 + t.pos[b][k] as i32) >> 1) as i16);
         let (sz, sxy) = Self::rtps(pos);
-        let ex = crate::gfx::last_one();
+        let ex = crate::gfx::last_one().filter(|v| v.w > 0.0);
         let (ua, ub) = (t.tex[a] & 0xFFFF, t.tex[b] & 0xFFFF);
         let uv = (((ua & 0xFF) + (ub & 0xFF)) >> 1) | ((((ua >> 8) + (ub >> 8)) >> 1) << 8);
         let rgb = (0..3).fold(0, |acc, k| {
