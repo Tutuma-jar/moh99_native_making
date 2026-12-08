@@ -56,6 +56,14 @@ no cambia. Lo que se ve a medio giro y el juego no dibujó lo pone el escenario 
 proyecta el GTE (de qué es cada vértice lo dice el C con `port_draw_tag`, src/level/port_draw.h) y no cambia nada del
 juego. `MOH_INTERP=0` lo quita («Movimiento a 30 imágenes por segundo» en el lanzador); `MOH_INTERP_LOG=1` apunta en
 el registro cada fotograma guardado y cada intermedio.
+
+En las misiones, con el renderizador por GPU, la VRAM de la consola ya no se pinta por software (el juego no la lee):
+costaba unos 20 ms por fotograma del juego y en los picos (humo, explosiones) se perdían retrazados. Las grabaciones
+no comparan entonces la VRAM, y se repiten igual con un renderizador que con el otro. `MOH_SOFTRASTER=1` la sigue
+pintando.
+
+Los compartimentos del escenario se leen enteros en cuanto el juego los pide. En la consola cada trozo se leía tras una
+lectura de la música, y uno entero tardaba de 8 a 10 segundos: yendo deprisa se llegaba a zonas sin escenario.
 `MOH_SCALE=n` fija la escala (de 1 a 8; «Resolución» en el lanzador), `MOH_SUBPIXEL=0` deja los vértices en píxeles enteros, como en la consola,
 y `MOH_RENDER=soft` pinta la ventana por software, con la imagen de la consola tal cual (también si falta la DLL o no hay
 tarjeta que valga). Las texturas van con corrección de perspectiva (necesita la precisión de subpíxel): la consola las

@@ -375,8 +375,9 @@ pub fn on_vsync(n: u32) {
         return;
     }
     s.hashes.clear();
-    // Con rollback la VRAM no cuenta: al rehacer retrazados no se pinta, y cada PC rehace los suyos. 0 = sin huella.
-    let no_vram = crate::net::rollback_active();
+    // Con rollback la VRAM no cuenta: al rehacer retrazados no se pinta, y cada PC rehace los suyos. Tampoco en las
+    // misiones con el renderizador por GPU, que no la pinta (psx/gpu.rs, `soft_skip`). 0 = sin huella.
+    let no_vram = crate::net::rollback_active() || crate::psx::gpu::soft_skip();
     s.hashes.extend(regions().iter().map(|r| if no_vram && r.0 == "vram" { 0 } else { hash(r.1) }));
     let Mode::Replay(r) = &mut s.mode else { return };
     if !r.same_exe {
@@ -393,7 +394,9 @@ pub fn on_vsync(n: u32) {
         .zip(want)
         .zip(&r.rec.regions)
         .filter(|((idx, w), name)| {
-            **w != 0 && idx.is_some_and(|i| s.hashes[i] != **w) && !ignore.iter().any(|g| g == *name)
+            **w != 0
+                && idx.is_some_and(|i| s.hashes[i] != 0 && s.hashes[i] != **w)
+                && !ignore.iter().any(|g| g == *name)
         })
         .map(|((idx, _), _)| names[idx.unwrap()])
         .collect();

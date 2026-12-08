@@ -420,7 +420,9 @@ impl Gpu {
                 let (r, g, b) = col(c[0]);
                 let (x, y) = ((c[1] & 0x3F0) as i32, ((c[1] >> 16) & 0x1FF) as i32);
                 let (w, h) = ((((c[2] & 0x3FF) + 15) & !15) as i32, ((c[2] >> 16) & 0x1FF) as i32);
-                fill(x, y, w, h, rgb15(r, g, b));
+                if !soft_skip() {
+                    fill(x, y, w, h, rgb15(r, g, b));
+                }
                 crate::interp::rec_fill(x, y, w, h, c[0] & 0xFF_FFFF);
                 crate::gfx::fill(x, y, w, h, c[0] & 0xFF_FFFF);
             }
@@ -484,9 +486,11 @@ impl Gpu {
                 let tex = textured.then_some(clut);
                 let semi = op & 2 != 0;
                 let raw = op & 1 != 0;
-                self.triangle([vs[0], vs[1], vs[2]], gouraud, tex, semi, raw);
-                if n == 4 {
-                    self.triangle([vs[1], vs[2], vs[3]], gouraud, tex, semi, raw);
+                if !soft_skip() {
+                    self.triangle([vs[0], vs[1], vs[2]], gouraud, tex, semi, raw);
+                    if n == 4 {
+                        self.triangle([vs[1], vs[2], vs[3]], gouraud, tex, semi, raw);
+                    }
                 }
                 if crate::gfx::active() {
                     let mut m = self.hw_mode(tex, semi, raw);
@@ -534,7 +538,9 @@ impl Gpu {
                     k += 1;
                 }
                 for s in pts.windows(2) {
-                    self.line(s[0], s[1], gouraud, semi);
+                    if !soft_skip() {
+                        self.line(s[0], s[1], gouraud, semi);
+                    }
                 }
                 if crate::gfx::active() {
                     let m = self.hw_mode(None, semi, false);
@@ -574,7 +580,9 @@ impl Gpu {
                     2 => (8, 8),
                     _ => (16, 16),
                 };
-                self.rect(x, y, w, h, col(c[0]), tex, op & 2 != 0, op & 1 != 0);
+                if !soft_skip() {
+                    self.rect(x, y, w, h, col(c[0]), tex, op & 2 != 0, op & 1 != 0);
+                }
                 if crate::gfx::active() {
                     // Los sprites usan la página de textura que haya puesta (E1).
                     let m = self.hw_mode(tex.map(|t| t.2), op & 2 != 0, op & 1 != 0);
@@ -793,6 +801,22 @@ pub unsafe extern "C" fn ClearOTagR(ot: *mut u32, n: i32) -> *mut u32 {
 /// pinta las primitivas. Es lo que se ahorra al rehacer fotogramas en el rollback (casi todo el tiempo de un fotograma
 /// es pintar). Lo único que cambia es la VRAM: el juego no la lee (no usa StoreImage), así que su lógica sale igual.
 static NODRAW: AtomicBool = AtomicBool::new(false);
+
+/// En las misiones con el renderizador por GPU, la VRAM de la consola no se pinta: lo que se ve lo pinta la tarjeta, y
+/// el juego no lee la VRAM (ver replay.rs, que entonces no la compara). Pintarla costaba unos 20 ms por fotograma del
+/// juego, y los picos hacían perder retrazados. Lo que no es una primitiva (subidas, copias, rellenos de `ClearImage`)
+/// sigue igual. `MOH_SOFTRASTER=1` la pinta siempre.
+static SOFT_SKIP: AtomicBool = AtomicBool::new(false);
+
+pub fn soft_skip() -> bool {
+    SOFT_SKIP.load(Ordering::Relaxed)
+}
+
+/// Se ha cargado un overlay: `level`, si es una misión.
+pub fn on_overlay(level: bool) {
+    let keep = std::env::var("MOH_SOFTRASTER").is_ok_and(|v| v == "1");
+    SOFT_SKIP.store(level && crate::gfx::active() && !keep, Ordering::Relaxed);
+}
 
 pub fn set_nodraw(on: bool) {
     NODRAW.store(on, Ordering::Relaxed);
