@@ -46,7 +46,8 @@ interpola en línea recta y se tuercen y resbalan en los suelos y paredes cercan
 «Texturas como en la consola» en el lanzador) las deja así. Los vértices que la consola recorta o no sabe dividir (muy
 cerca de la cámara) van donde de verdad caen, para que también esos polígonos se corrijan, y cada triángulo toma solo
 texels de los suyos. `MOH_PERSP_STATS=1` apunta en el registro cada 300 fotogramas cuántos polígonos con textura van
-corregidos y por qué no los demás (el marcador y los sprites no tienen profundidad). Con cualquiera de ellos el juego
+corregidos y por qué no los demás (el marcador y los sprites no tienen profundidad), y cuántos vértices caen en sitios
+distintos según el polígono (grietas; tiene que ser 0). Con cualquiera de ellos el juego
 hace lo mismo: una partida grabada con uno se repite con otro.
 
 `MOH_WIDE=1` juega las misiones en panorámico (16:9): se ve más a los lados y el marcador conserva sus proporciones,
@@ -416,8 +417,9 @@ port/tools/verify_matching.sh [ruta del clon]   # copia include/ y src/ de este 
   color con ella (si dos vértices dan el mismo entero con profundidades distintas, ese triángulo va en línea recta).
   Un vértice que el GTE recorta (fuera de ±1024) o no sabe dividir (más cerca que H/2) se apunta con su proyección de
   verdad, en coma flotante desde las coordenadas de la cámara, para que los polígonos más cercanos, los que más se
-  tuercen, también se corrijan; si al final el polígono va en línea recta, vuelve a donde lo pone la consola. El
-  sombreador no deja salir las coordenadas de textura del rectángulo de las de cada triángulo (un error de redondeo
+  tuercen, también se corrijan. Cada vértice cae en el mismo sitio en todos los polígonos que lo comparten (la
+  posición sale solo de su SXY; por polígono solo se elige la profundidad), para que entre vecinos no queden grietas
+  ni escalones en la textura. El sombreador no deja salir las coordenadas de textura del rectángulo de las de cada triángulo (un error de redondeo
   en un borde tomaría el texel de al lado).
 - Panorámico (`MOH_WIDE`, solo con LEVEL o LEVEL2P cargado): el GTE encoge la X proyectada a 3/4 alrededor del centro
   y `camera.c` (bajo `PORT`) ensancha 4/3 el recorte horizontal de la vista, así que cabe un tercio más de escena en los
@@ -468,7 +470,9 @@ tuercen ni resbalan al moverse (corrección de perspectiva por defecto, arriba).
 girando en la misión 1: el 94 % de los polígonos con textura iba ya corregido, el 2 % eran los más cercanos, con un
 vértice recortado (ahora también se corrigen), y de lo que queda sin corregir, los grandes son el marcador (2D) y
 algún triángulo de un solo texel con un vértice detrás de la cámara; los ambiguos (mismo entero, distinta
-profundidad) son casi todos pequeños y lejanos.
+profundidad) son casi todos pequeños y lejanos. Después, una raya negra en el suelo y otra en el arma: dos polígonos
+vecinos ponían el mismo vértice en sitios algo distintos; ahora cada vértice tiene una sola posición (0 de 5,6
+millones de vértices en sitios distintos en los niveles 1.1-1.3, 2.1, 2.2 y 3.1).
 
 Fase 7 (cimientos para jugar en el navegador y con más jugadores), planificada en [docs/fase7.md](docs/fase7.md),
 empezada. Paso 1 hecho: el motor lleva el bucle de LEVEL2P (arriba). Comprobado con una grabación de 2 599 retrazados

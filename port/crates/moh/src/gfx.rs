@@ -511,40 +511,60 @@ pub fn polygon_pos(words: &[u32], out: &mut [VPos]) {
             unsure = risky;
         }
     }
-    let mut known = true;
+    // La posición sale solo del SXY (el último candidato que apuntó el GTE), nunca del polígono: así un vértice cae en el
+    // mismo sitio en todos los polígonos que lo comparten y entre ellos no quedan grietas. Lo que se elige por polígono
+    // es solo la profundidad. Sin corrección de perspectiva, los vértices recortados van donde los pone la consola.
+    let mut known = !unsure && persp;
     for i in 0..n {
         if nc[i] == 0 {
             known = false;
             continue;
         }
+        let last = cands[i][..nc[i]].iter().max_by_key(|e| e.seq).unwrap();
         let e = &cands[i][pick[i]];
+        let (x, y) = if last.odd && !persp { (sx(words[i] & 0xFFFF), sx(words[i] >> 16)) } else { (last.x, last.y) };
         out[i] = VPos {
-            x: e.x,
-            y: e.y,
+            x,
+            y,
             w: e.w,
             src: if e.odd {
                 Src::Odd
             } else if nc[i] > 1 {
-                Src::Picked
+                if unsure { Src::Unsure } else { Src::Picked }
             } else {
                 Src::Exact
             },
         };
     }
-    // Sin corrección de perspectiva (o sin la profundidad de alguno), en línea recta, y los vértices recortados donde
-    // los pone la consola: un polígono a medias (otro de sus vértices está detrás de la cámara) no cambia de forma.
-    if unsure {
-        known = false;
-        for v in out[..n].iter_mut().filter(|v| v.src == Src::Picked) {
-            v.src = Src::Unsure;
+    if !known {
+        for v in out[..n].iter_mut() {
+            v.w = f32::NAN;
         }
     }
-    if !persp || !known {
-        for i in 0..n {
-            out[i].w = f32::NAN;
-            if out[i].src == Src::Odd {
-                out[i].x = sx(words[i] & 0xFFFF);
-                out[i].y = sx(words[i] >> 16);
+    crack_check(words, out);
+}
+
+// MOH_PERSP_STATS: cada SXY tiene que caer en el mismo sitio en todos los polígonos que lo usan; si no, entre dos
+// polígonos vecinos queda una grieta (una raya del fondo) o un escalón en la textura.
+/// Generación, posición de cada SXY en ella, vértices en otro sitio y vértices mirados.
+type Cracks = (u32, std::collections::HashMap<u32, (f32, f32)>, u64, u64);
+static mut CRACK: Option<Cracks> = None;
+
+fn crack_check(words: &[u32], out: &[VPos]) {
+    unsafe {
+        if (*addr_of_mut!(STATS)).is_none() {
+            return;
+        }
+        let c = (*addr_of_mut!(CRACK)).get_or_insert_with(|| (0, Default::default(), 0, 0));
+        if c.0 != PX_GEN {
+            c.0 = PX_GEN;
+            c.1.clear();
+        }
+        for (w, v) in words.iter().zip(out) {
+            c.3 += 1;
+            let p = *c.1.entry(*w).or_insert((v.x, v.y));
+            if (p.0 - v.x).abs() > 1e-3 || (p.1 - v.y).abs() > 1e-3 {
+                c.2 += 1;
             }
         }
     }
@@ -581,6 +601,10 @@ fn persp_report() {
                 st[0], st[1], st[2], st[3], st[11], st[4], st[10], st[5], st[6], st[7], st[8], st[9]
             );
             *st = [0; 12];
+            if let Some(c) = (*addr_of_mut!(CRACK)).as_mut() {
+                crate::log!("persp: {} de {} vértices caen en otro sitio que en otro polígono", c.2, c.3);
+                (c.2, c.3) = (0, 0);
+            }
         }
     }
 }
