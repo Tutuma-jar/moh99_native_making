@@ -53,6 +53,14 @@ struct Settings {
     console_tex: bool,
     /// Sin fotogramas intermedios (30 por segundo, como en la consola).
     no_interp: bool,
+    /// Veces la distancia de dibujo de la consola (MOH_DRAWDIST, lo decide el anfitrión).
+    draw_dist: u32,
+    /// Texturas de cerca: 0 pixeladas, 1 nítidas, 2 suaves (MOH_TEXFILTER).
+    tex_filter: u32,
+    /// Niebla y cielo como en la consola (MOH_FOG=0, MOH_SKYSMOOTH=0).
+    console_fog: bool,
+    /// Sin la luz de los fogonazos (MOH_FLASHLIGHT=0).
+    no_flash_light: bool,
     scale: u32,
     soft: bool,
     /// Ruta del `.bin`, si no es el que hay en la carpeta.
@@ -79,6 +87,10 @@ impl Default for Settings {
             wide: false,
             console_tex: false,
             no_interp: false,
+            draw_dist: 4,
+            tex_filter: 1,
+            console_fog: false,
+            no_flash_light: false,
             scale: 0,
             soft: false,
             disc: String::new(),
@@ -124,6 +136,10 @@ impl Settings {
                 // Antes "perspectiva" (apagada por defecto); ahora va puesta salvo que se pida lo contrario.
                 "texturas_consola" => s.console_tex = b,
                 "sin_intermedios" => s.no_interp = b,
+                "distancia" => s.draw_dist = v.parse::<u32>().unwrap_or(4).clamp(1, 8),
+                "filtro" => s.tex_filter = v.parse::<u32>().unwrap_or(1).min(2),
+                "niebla_consola" => s.console_fog = b,
+                "sin_luz_disparos" => s.no_flash_light = b,
                 // Antes "escala" (4 por defecto); ahora 0 es automática (con bordes suavizados).
                 "resolucion" => s.scale = v.parse().unwrap_or(0),
                 "software" => s.soft = b,
@@ -143,7 +159,7 @@ impl Settings {
         let b = |x: bool| if x { "1" } else { "0" };
         let text = format!(
             "modo={mode}\npuerto={}\nip={}\npuerto_otro={}\nretardo_red={}\nservidor={}\nservidor_dir={}\nsala={}\nnombre_sala={}\nsala_privada={}\nrollback={}\nraton={}\nsensibilidad={}\ninvertir={}\n\
-             panoramico={}\ntexturas_consola={}\nsin_intermedios={}\nresolucion={}\nsoftware={}\ndisco={}\n",
+             panoramico={}\ntexturas_consola={}\nsin_intermedios={}\ndistancia={}\nfiltro={}\nniebla_consola={}\nsin_luz_disparos={}\nresolucion={}\nsoftware={}\ndisco={}\n",
             self.host_port,
             self.join_ip,
             self.join_port,
@@ -160,6 +176,10 @@ impl Settings {
             b(self.wide),
             b(self.console_tex),
             b(self.no_interp),
+            self.draw_dist,
+            self.tex_filter,
+            b(self.console_fog),
+            b(self.no_flash_light),
             self.scale,
             b(self.soft),
             self.disc
@@ -347,6 +367,20 @@ impl App {
         }
         if s.console_tex {
             cmd.env("MOH_PERSPECTIVE", "0");
+        }
+        // La distancia y el cielo cambian lo que dibuja el juego: en red, los del anfitrión.
+        if s.mode != Mode::Join {
+            cmd.env("MOH_DRAWDIST", s.draw_dist.to_string());
+            if s.console_fog {
+                cmd.env("MOH_SKYSMOOTH", "0");
+            }
+        }
+        cmd.env("MOH_TEXFILTER", s.tex_filter.to_string());
+        if s.console_fog {
+            cmd.env("MOH_FOG", "0");
+        }
+        if s.no_flash_light {
+            cmd.env("MOH_FLASHLIGHT", "0");
         }
         if s.scale != 0 {
             cmd.env("MOH_SCALE", s.scale.to_string());
@@ -677,6 +711,23 @@ impl eframe::App for App {
                     );
                     ui.checkbox(&mut self.s.console_tex, "Texturas como en la consola (se tuercen al moverse)");
                     ui.checkbox(&mut self.s.no_interp, "Movimiento a 30 imágenes por segundo, como en la consola");
+                    ui.add_enabled_ui(self.s.mode != Mode::Join, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Distancia de dibujo:");
+                            ui.add(
+                                egui::Slider::new(&mut self.s.draw_dist, 1..=8)
+                                    .custom_formatter(|v, _| if v < 1.5 { "consola".into() } else { format!("×{v}") }),
+                            );
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Texturas de cerca:");
+                        for (v, t) in [(0, "pixeladas"), (1, "nítidas"), (2, "suaves")] {
+                            ui.radio_value(&mut self.s.tex_filter, v, t);
+                        }
+                    });
+                    ui.checkbox(&mut self.s.console_fog, "Niebla y cielo como en la consola");
+                    ui.checkbox(&mut self.s.no_flash_light, "Sin luz de los disparos");
                     ui.horizontal(|ui| {
                         ui.add_enabled_ui(!self.s.soft, |ui| {
                             ui.label("Resolución:");

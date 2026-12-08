@@ -431,7 +431,7 @@ impl Gpu {
                 let textured = op & 4 != 0;
                 let n = if op & 8 != 0 { 4 } else { 3 };
                 let mut vs = [Vtx::default(); 4];
-                let mut hv = [crate::gfx::Vert { x: 0.0, y: 0.0, color: 0, u: 0.0, v: 0.0, w: 1.0 }; 4];
+                let mut hv = [crate::gfx::Vert { x: 0.0, y: 0.0, color: 0, u: 0.0, v: 0.0, w: 1.0, c: [0.0; 3] }; 4];
                 let mut k = 0;
                 let mut clut = 0;
                 let mut words = [0u32; 4];
@@ -462,14 +462,16 @@ impl Gpu {
                         }
                     }
                     words[vi] = xy;
-                    hv[vi] = crate::gfx::Vert { x: 0.0, y: 0.0, color: cw & 0xFF_FFFF, u: vx.u as f32, v: vx.v as f32, w: 1.0 };
+                    hv[vi] = crate::gfx::Vert { x: 0.0, y: 0.0, color: cw & 0xFF_FFFF, u: vx.u as f32, v: vx.v as f32, w: 1.0, c: [0.0; 3] };
                 }
                 let mut pos = [crate::gfx::VPos::default(); 4];
                 crate::gfx::polygon_pos(&words[..n], &mut pos[..n]);
+                crate::gfx::sprite_subpixel(&words[..n], &mut pos[..n]);
                 for (h, p) in hv.iter_mut().zip(&pos).take(n) {
                     h.x = p.x + self.ox as f32;
                     h.y = p.y + self.oy as f32;
                     h.w = p.w;
+                    h.c = p.v3.c;
                 }
                 if textured {
                     let a = |i: usize, j: usize, k: usize| {
@@ -515,6 +517,10 @@ impl Gpu {
                             }
                             m.fog = f;
                         }
+                    }
+                    // La luz de los fogonazos (light.rs), en lo 3D de lo que se sabe la posición en el espacio de la cámara.
+                    if known && self.ot_entry.is_some_and(|e| (1..=0x1FD).contains(&e)) && pos[..n].iter().all(|p| p.v3.frame != 0) {
+                        m.light = crate::light::nearest(&hv[..n]);
                     }
                     // Los mismos que descarta la GPU (más de 1023×511), con las posiciones enteras; salvo que se sepa
                     // dónde caen de verdad sus vértices (lo que está muy cerca: extras.rs).
@@ -572,6 +578,7 @@ impl Gpu {
                         u: 0.0,
                         v: 0.0,
                         w: 1.0,
+                        c: [0.0; 3],
                     };
                     for s in pts.windows(2) {
                         if (s[1].x - s[0].x).abs() <= 1023 && (s[1].y - s[0].y).abs() <= 511 {
@@ -669,6 +676,7 @@ impl Gpu {
             hud: self.hud && crate::gfx::wide(),
             zbuf: None,
             fog: None,
+            light: None,
         }
     }
 }
@@ -907,6 +915,7 @@ pub unsafe extern "C" fn DrawOTag(ot: *const u32) {
         crate::interp::frame_end();
     }
     crate::fog::rotate();
+    crate::light::rotate();
     crate::gfx::end_draw(true);
     after_draw();
     crate::psx::sys::add_raster(t0.elapsed());

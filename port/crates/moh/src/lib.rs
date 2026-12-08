@@ -13,6 +13,7 @@ mod crash;
 mod debug;
 mod extras;
 mod fog;
+mod light;
 mod game;
 mod gamepad;
 mod gfx;

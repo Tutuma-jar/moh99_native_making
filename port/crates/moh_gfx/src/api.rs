@@ -2,7 +2,7 @@
 //! `#[path]` (src/gfx.rs), así que los dos lados ven las mismas definiciones.
 
 /// Sube cuando cambia cualquier cosa de este archivo o de las funciones exportadas: moh.exe no carga una DLL de otra.
-pub const API_VERSION: u32 = 5;
+pub const API_VERSION: u32 = 6;
 
 /// Cómo se pinta una primitiva: lo que la GPU tenía puesto al recibirla.
 #[repr(C)]
@@ -35,6 +35,9 @@ pub struct Mode {
     pub fog: [f32; 3],
     /// 0x00BBGGRR; el bit 24, con niebla por píxel.
     pub fog_color: u32,
+    /// Una luz puntual (el fogonazo de un disparo): posición en el espacio de la cámara (la `c` de los vértices) y
+    /// fuerza; 0, sin luz.
+    pub light: [f32; 4],
 }
 
 /// Un vértice de la consola: posición (ya con el desplazamiento), color 0x00BBGGRR y coordenadas de textura. `w`, la
@@ -49,6 +52,8 @@ pub struct Vert {
     pub u: f32,
     pub v: f32,
     pub w: f32,
+    /// Posición en el espacio de la cámara (para la luz de `Mode::light`); da igual sin ella.
+    pub c: [f32; 3],
 }
 
 /// Qué enseñar: la zona de pantalla (en píxeles de la VRAM de la consola), o la VRAM entera.

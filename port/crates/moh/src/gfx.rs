@@ -43,6 +43,8 @@ pub struct Mode {
     pub zbuf: Option<u32>,
     /// Niebla por píxel (fog.rs): los colores de los vértices vienen sin ella.
     pub fog: Option<crate::fog::Curve>,
+    /// La luz de un fogonazo (light.rs): posición en el espacio de la cámara y fuerza.
+    pub light: Option<[f32; 4]>,
 }
 
 impl Mode {
@@ -62,6 +64,7 @@ impl Mode {
             zbuf: self.zbuf.map_or(-1, |e| e as i32),
             fog: self.fog.map_or([0.0; 3], |f| [f.a, f.b, f.c]),
             fog_color: self.fog.map_or(0, |f| f.color | 1 << 24),
+            light: self.light.unwrap_or([0.0; 4]),
         }
     }
 }
@@ -469,6 +472,45 @@ pub struct VPos {
 /// Cuando un SXY tiene varios candidatos (vértices distintos que cayeron en el mismo píxel), se eligen los que el GTE
 /// proyectó más juntos: los de un polígono salen de la misma RTPT o de proyecciones seguidas. A igualdad, los de
 /// profundidades más parecidas.
+/// Los cuadriláteros con vértices que no salieron del GTE (los sprites de humo, fogonazos y chispas: Sprite_Draw los
+/// monta alrededor de un punto proyectado, con esquinas reflejadas) quedaban en píxeles enteros de la consola y daban
+/// saltitos mientras el mundo se mueve suave. Los vértices que faltan se mueven lo mismo que, de media, se mueven de su
+/// entero los que sí están (o, si no está ninguno, lo que se mueve el centro). Menos de un píxel de la consola.
+pub fn sprite_subpixel(words: &[u32], out: &mut [VPos]) {
+    let sx = |v: u32| (((v << 21) as i32) >> 21) as f32;
+    if out.len() != 4 || !out.iter().any(|p| p.src == Src::Missing) {
+        return;
+    }
+    let mut d = (0.0f32, 0.0f32, 0u32);
+    for (p, &w) in out.iter().zip(words) {
+        if p.src != Src::Missing && p.src != Src::Mismatch {
+            d.0 += p.x - sx(w & 0xFFFF);
+            d.1 += p.y - sx(w >> 16);
+            d.2 += 1;
+        }
+    }
+    let (dx, dy) = if d.2 > 0 {
+        (d.0 / d.2 as f32, d.1 / d.2 as f32)
+    } else {
+        let (cx, cy) = words.iter().fold((0i32, 0i32), |a, &w| (a.0 + sx(w & 0xFFFF) as i32, a.1 + sx(w >> 16) as i32));
+        if cx % 4 != 0 || cy % 4 != 0 {
+            return;
+        }
+        let key = ((cx / 4) as u32 & 0xFFFF) | (((cy / 4) as u32) << 16);
+        let mut c = [Px { key: 0, gen: 0, seq: 0, x: 0.0, y: 0.0, w: 0.0, odd: false, v3: Default::default() }; PX_CANDS];
+        let n = px_lookup(key, &mut c);
+        let Some(e) = c[..n].iter().filter(|e| !e.odd).max_by_key(|e| e.seq) else { return };
+        (e.x - (cx / 4) as f32, e.y - (cy / 4) as f32)
+    };
+    if dx.abs() >= 1.0 || dy.abs() >= 1.0 {
+        return;
+    }
+    for p in out.iter_mut().filter(|p| p.src == Src::Missing) {
+        p.x += dx;
+        p.y += dy;
+    }
+}
+
 pub fn polygon_pos(words: &[u32], out: &mut [VPos]) {
     let sx = |v: u32| (((v << 21) as i32) >> 21) as f32;
     let persp = unsafe { PERSPECTIVE };
@@ -674,6 +716,7 @@ pub fn on_overlay(file: &str) {
     fullview_overlay(file);
     crate::extras::on_overlay(file);
     crate::fog::on_overlay(file == "LEVEL.BIN" || file == "LEVEL2P.BIN");
+    crate::light::on_overlay(file == "LEVEL.BIN" || file == "LEVEL2P.BIN");
     crate::interp::on_overlay(file);
     crate::psx::gpu::on_overlay(file == "LEVEL.BIN" || file == "LEVEL2P.BIN");
     // Búfer de profundidad: solo en los niveles (en la shell las tablas son otras); MOH_DEPTH=0 lo quita.

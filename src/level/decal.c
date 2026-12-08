@@ -1,6 +1,10 @@
 /* Marcas en paredes y suelo (impactos). */
 #include "game.h"
 
+#ifdef PORT
+Decal g_PortDecals[DECAL_COUNT];
+#endif
+
 extern SVECTOR g_LastDecalPos;
 
 /* Mueve el centro de una marca para que quepa en el triángulo, en un plano que mira a Y (suelo o techo). */
@@ -218,10 +222,10 @@ s32 Decal_Add(SVECTOR *pos) {
         return 0;
     }
     n++;
-    if (n >= 100) {
+    if (n >= DECAL_COUNT) {
         n = 0;
     }
-    decal = &g_Decals[n];
+    decal = &DECALS[n];
     Decal_SetQuad((s16 *) pos, decal);
     decal->texX = 0x3E0;
     decal->texY = 0xC0;

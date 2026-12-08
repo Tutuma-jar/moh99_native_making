@@ -300,12 +300,12 @@ void Decals_Draw(void) {
     sc->ot = g_DrawCtx.ot;
     setWH(sc, g_DrawCtx.viewW, g_DrawCtx.viewH);
     i = 0;
-    WHILE(i < 100) {
+    WHILE(i < DECAL_COUNT) {
         s32 decals;
         Decal *d;
         s32 flags;
 
-        decals = (s32) g_Decals;
+        decals = (s32) DECALS;
         d = (Decal *) (i * sizeof(Decal) + decals);
         flags = d->flags;
         /* Los tres primeros vértices a la GTE mientras se rehace, si hace falta, la primitiva de este búfer. */

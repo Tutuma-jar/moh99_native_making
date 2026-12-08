@@ -81,6 +81,10 @@ void Flash_Draw(Flash *flash, DrawCtx *ctx) {
             Obj_JointPos(inl_ObjFromHandle(flash->hOwner), flash->point, &sv, &flash->offset, 0);
         }
         setVector(&v, sv.vx << 16, sv.vy << 16, sv.vz << 16);
+#ifdef PORT
+        /* La luz del fogonazo (solo para pintar: port/crates/moh/src/light.rs). */
+        port_flash_light(&ctx->cam.m, &sv);
+#endif
         Sprite_Draw((Vec3 *) &v, 0x800, ang, col, &flash->sprite, ctx, ctx->bufIdx + flash->prim, 0, 0, 0, 1);
         flash->frames--;
         return;

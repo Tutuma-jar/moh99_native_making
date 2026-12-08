@@ -12,12 +12,16 @@
 //!   píxeles: al pegarse a un muro, se abría. Ahora comp.rs los recorta en 3D contra un plano cercano y la GPU por
 //!   tarjeta dibuja los grandes cuando sabe dónde caen de verdad sus vértices (psx/gpu.rs).
 //!
+//! - **Cielo sin escalones** (MOH_SKYSMOOTH=0 lo quita). El degradado del cielo son 8 bandas fijas en pantalla y el
+//!   horizonte saltaba de una a otra según la inclinación de la mirada; ahora se mueve de forma continua (sky.c).
+//!
 //! Cambia las primitivas que se escriben en la memoria del juego, así que viaja con las grabaciones y la partida en red
 //! (replay.rs, `ENV`): los dos lados dibujan igual.
 
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 static NEAR_CLIP: AtomicBool = AtomicBool::new(false);
+static SKY_SMOOTH: AtomicBool = AtomicBool::new(false);
 
 /// Veces la distancia de visión hasta la que se dibuja el escenario (1: como en la consola).
 static DRAW_DIST: AtomicI32 = AtomicI32::new(1);
@@ -32,6 +36,7 @@ pub fn on_overlay(file: &str) {
     }
     DRAW_DIST.store(d, Ordering::Relaxed);
     NEAR_CLIP.store(level && std::env::var("MOH_NEARCLIP").map_or(true, |v| v != "0"), Ordering::Relaxed);
+    SKY_SMOOTH.store(level && std::env::var("MOH_SKYSMOOTH").map_or(true, |v| v != "0"), Ordering::Relaxed);
 }
 
 /// Recortar contra el plano cercano lo que la consola descartaba.
@@ -53,4 +58,10 @@ pub extern "C" fn port_world_far(far: i32) -> i32 {
         return far;
     }
     ((far as i64 * d as i64).min(32000 << 16)) as i32
+}
+
+/// Para sky.c: el horizonte del degradado del cielo sin escalones.
+#[no_mangle]
+pub extern "C" fn port_sky_smooth() -> i32 {
+    SKY_SMOOTH.load(Ordering::Relaxed) as i32
 }

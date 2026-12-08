@@ -52,6 +52,9 @@ struct V {
     /// Niebla por píxel (`api::Mode::fog`).
     fog: [f32; 3],
     fogc: u32,
+    /// Luz puntual (`api::Mode::light`) y la posición del vértice en el espacio de la cámara.
+    light: [f32; 4],
+    lc: [f32; 3],
 }
 
 const TEXTURED: u32 = 1 << 23;
@@ -268,7 +271,8 @@ impl Gfx {
         let native =
             tex("native", VRAM_W as u32, VRAM_H as u32, wgpu::TextureFormat::R16Uint, U::TEXTURE_BINDING | U::COPY_DST);
         let (hw, hh) = (VRAM_W as u32 * scale, VRAM_H as u32 * scale);
-        let rgba = wgpu::TextureFormat::Rgba8Unorm;
+        // 10 bits por canal (la consola tenía 5): sin escalones al mezclar humo sobre humo ni en los cielos oscuros.
+        let rgba = wgpu::TextureFormat::Rgb10a2Unorm;
         let hires = tex("hires", hw, hh, rgba, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING | U::COPY_SRC | U::COPY_DST);
         let scratch = tex("scratch", hw, hh, rgba, U::COPY_SRC | U::COPY_DST);
         let depth = tex("depth", hw, hh, DEPTH, U::RENDER_ATTACHMENT);
@@ -349,7 +353,7 @@ impl Gfx {
             bind_group_layouts: &[Some(&draw_bgl)],
             immediate_size: 0,
         });
-        let attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Uint32, 3 => Uint32, 4 => Uint32, 5 => Float32, 6 => Uint32, 7 => Float32, 8 => Float32x3, 9 => Uint32];
+        let attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Uint32, 3 => Uint32, 4 => Uint32, 5 => Float32, 6 => Uint32, 7 => Float32, 8 => Float32x3, 9 => Uint32, 10 => Float32x4, 11 => Float32x3];
         use wgpu::{BlendFactor as F, BlendOperation as O};
         let blends = [
             None,
@@ -669,6 +673,8 @@ impl Gfx {
             zb,
             fog: m.fog,
             fogc: m.fog_color,
+            light: m.light,
+            lc: p.c,
         };
         let build = |flags: u32| {
             vs.chunks(3).flat_map(|t| {
@@ -694,7 +700,7 @@ impl Gfx {
     /// Un rectángulo de la consola (x, y, ancho, alto, en sus píxeles) como dos triángulos.
     #[allow(clippy::too_many_arguments)]
     fn quad(&mut self, m: &Mode, x: f32, y: f32, w: f32, h: f32, color: u32, uv: (f32, f32)) {
-        let p = |dx: f32, dy: f32| Vert { x: x + dx, y: y + dy, color, u: uv.0 + dx, v: uv.1 + dy, w: 1.0 };
+        let p = |dx: f32, dy: f32| Vert { x: x + dx, y: y + dy, color, u: uv.0 + dx, v: uv.1 + dy, w: 1.0, c: [0.0; 3] };
         let (a, b, c, d) = (p(0.0, 0.0), p(w, 0.0), p(0.0, h), p(w, h));
         self.tris(m, &[a, b, c, b, c, d]);
     }
@@ -715,6 +721,8 @@ impl Gfx {
             zb: 0.0,
             fog: [0.0; 3],
             fogc: 0,
+            light: [0.0; 4],
+            lc: [0.0; 3],
         };
         let (a, b, c, d) = (p(0, 0), p(w, 0), p(0, h), p(w, h));
         self.push(PIPE_OPAQUE, sc, &[a, b, c, b, c, d]);
@@ -864,8 +872,10 @@ impl Gfx {
         for yy in 0..ph as usize {
             let r = &data[yy * row as usize..];
             for xx in 0..pw as usize {
-                let p = &r[xx * 4..xx * 4 + 4];
-                out.push(((p[0] as u32) << 16) | ((p[1] as u32) << 8) | p[2] as u32);
+                // Rgb10a2: R en los bits 0-9, G en 10-19, B en 20-29.
+                let p = u32::from_le_bytes(r[xx * 4..xx * 4 + 4].try_into().unwrap());
+                let c = |k: u32| ((p >> (k * 10)) & 0x3FF) >> 2;
+                out.push((c(0) << 16) | (c(1) << 8) | c(2));
             }
         }
         drop(data);
@@ -927,6 +937,7 @@ pub extern "C" fn gfx_fill(x: i32, y: i32, w: i32, h: i32, color: u32) {
             zbuf: -1,
             fog: [0.0; 3],
             fog_color: 0,
+            light: [0.0; 4],
         };
         g.quad(&m, x as f32, y as f32, w as f32, h as f32, color, (0.0, 0.0));
     }

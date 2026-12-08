@@ -88,6 +88,17 @@ typedef struct Decal {
     POLY_FT4 prim[2]; /* 0x30: una por búfer de dibujo */
 } Decal;
 
+/* Cuántas marcas de impacto caben (en anillo). En el puerto nativo, 400 en una tabla propia (src/level/decal.c): las
+   100 de la consola se acababan enseguida en un tiroteo y las primeras desaparecían. */
+#ifdef PORT
+#define DECAL_COUNT 400
+#define DECALS g_PortDecals
+extern Decal g_PortDecals[];
+#else
+#define DECAL_COUNT 100
+#define DECALS g_Decals
+#endif
+
 /* Un plano de la caja de choque de un objeto (Obj.planes[Obj.numPlanes], 0x1C bytes; Obj_Collide). Cuenta solo si las
    máscaras se cumplen: los planos por detrás de los que está el punto (insideMask/insideVal) y los que toca (nearMask/nearVal). */
 typedef struct BoxPlane {
@@ -815,6 +826,8 @@ s32 port_world_far(s32 far);
 /* Recorte cercano (port/crates/moh/src/game/comp.rs): 1 si está puesto; un triángulo de un modelo rígido recortado y
    enlazado en `ot`, que devuelve por dónde siguen las primitivas. */
 s32 port_near_clip(void);
+s32 port_sky_smooth(void);
+void port_flash_light(MATRIX *cam, SVECTOR *pos);
 void *port_near_model_tri(void *prim, void *end, void *verts, void *tri, u32 *cols, u32 *ot);
 void port_assert_fail(const char *file, s32 line);
 #define ASSERT_FAIL() port_assert_fail(__FILE__, __LINE__)

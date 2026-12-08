@@ -396,13 +396,13 @@ void Player_NewLife(Obj *obj, s32 respawn) {
     Obj_UpdateBounds(obj);
 }
 
-/* Vacía las 100 marcas de impacto. */
+/* Vacía las marcas de impacto (DECAL_COUNT). */
 void Decals_Reset(void) {
     s32 i;
 
     g_DecalIdx = -1;
-    for (i = 99; i >= 0; i--) {
-        g_Decals[i].flags = 0;
+    for (i = DECAL_COUNT - 1; i >= 0; i--) {
+        DECALS[i].flags = 0;
     }
 }
 

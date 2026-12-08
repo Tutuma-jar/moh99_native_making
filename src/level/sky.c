@@ -324,6 +324,43 @@ void Sky_FillGradient(s32 idx) {
         }
         g_SkyLowBands = y;
     }
+#ifdef PORT
+    /* Sin escalones: el horizonte sigue a la mirada de forma continua (en la consola saltaba de banda en banda cada
+       32 unidades de inclinación) y cada borde de banda lleva el color que le toca en esa altura. */
+    if (port_sky_smooth()) {
+        s32 hq = 0x500 - (v + 1) * 8; /* el borde del horizonte, en 1/256 de banda */
+        s32 k;
+        u8 cr[9], cg[9], cb[9];
+
+        if (hq < 0x100) {
+            hq = 0x100;
+        }
+        if (hq > 0x800) {
+            hq = 0x800;
+        }
+        for (k = 0; k <= 8; k++) {
+            s32 e = k << 8;
+
+            if (e <= hq) {
+                cr[k] = g_SkyHalfR * e / hq;
+                cg[k] = g_SkyHalfG * e / hq;
+                cb[k] = g_SkyHalfB * e / hq;
+            } else {
+                cr[k] = g_SkyHalfR + (g_SkyColR - g_SkyHalfR) * (e - hq) / (0x800 - hq);
+                cg[k] = g_SkyHalfG + (g_SkyColG - g_SkyHalfG) * (e - hq) / (0x800 - hq);
+                cb[k] = g_SkyHalfB + (g_SkyColB - g_SkyHalfB) * (e - hq) / (0x800 - hq);
+            }
+        }
+        for (k = 0; k < 8; k++) {
+            setRGB0(prim, cr[k + 1], cg[k + 1], cb[k + 1]);
+            setRGB1(prim, cr[k + 1], cg[k + 1], cb[k + 1]);
+            setRGB2(prim, cr[k], cg[k], cb[k]);
+            setRGB3(prim, cr[k], cg[k], cb[k]);
+            prim++;
+        }
+        return;
+    }
+#endif
     r = 0;
     g = r;
     b = r;

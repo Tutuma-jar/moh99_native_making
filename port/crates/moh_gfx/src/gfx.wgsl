@@ -7,6 +7,9 @@ const DIRECT: u32 = 0x2000000u;
 const FILTER_FAR: u32 = 1u;
 const FILTER_SHARP: u32 = 2u;
 const FILTER_SMOOTH: u32 = 4u;
+// La luz de los fogonazos: alcance (en unidades del espacio de la cámara del juego, el doble que las del mundo) y color.
+const LIGHT_RADIUS: f32 = 3000.0;
+const LIGHT_COLOR: vec3<f32> = vec3<f32>(1.0, 0.75, 0.4);
 
 struct DrawUni {
     size: vec2<f32>,
@@ -33,6 +36,8 @@ struct VIn {
     @location(7) zb: f32,
     @location(8) fog: vec3<f32>,
     @location(9) fogc: u32,
+    @location(10) light: vec4<f32>,
+    @location(11) lc: vec3<f32>,
 };
 
 struct VOut {
@@ -46,6 +51,9 @@ struct VOut {
     @location(5) fz: f32,
     @location(6) @interpolate(flat) fog: vec3<f32>,
     @location(7) @interpolate(flat) fogc: u32,
+    @location(8) @interpolate(flat) light: vec4<f32>,
+    /// La posición en el espacio de la cámara (con corrección de perspectiva: la de verdad en cada píxel).
+    @location(9) lc: vec3<f32>,
 };
 
 @vertex
@@ -64,6 +72,8 @@ fn vs_draw(i: VIn) -> VOut {
     o.fz = i.w;
     o.fog = i.fog;
     o.fogc = i.fogc;
+    o.light = i.light;
+    o.lc = i.lc;
     return o;
 }
 
@@ -125,9 +135,24 @@ fn fs_draw(i: VOut) -> @location(0) vec4<f32> {
     // Cuántos texels cubre un píxel de la ventana (antes de ramificar: las derivadas, en flujo uniforme).
     let fp = abs(dpdx(i.uv)) * du.per_px.x + abs(dpdy(i.uv)) * du.per_px.y;
     let a = alpha_for(i.tex);
+    // La luz del fogonazo: cae con el cuadrado de la distancia hasta LIGHT_RADIUS y con el ángulo de la cara (la normal,
+    // de las derivadas de la posición). El espacio de la cámara del juego va ×2 en x y z y ×1,25 en y: se iguala.
+    let lp = i.lc * vec3<f32>(1.0, 1.6, 1.0);
+    let ln = cross(dpdx(lp), dpdy(lp));
+    var lf = vec3<f32>(1.0);
+    if (i.light.w > 0.0) {
+        let d = i.light.xyz * vec3<f32>(1.0, 1.6, 1.0) - lp;
+        let dist = length(d);
+        let fall = clamp(1.0 - dist / LIGHT_RADIUS, 0.0, 1.0);
+        var face = 1.0;
+        if (dot(ln, ln) > 1e-12) {
+            face = 0.35 + 0.65 * abs(dot(normalize(ln), d / max(dist, 1.0)));
+        }
+        lf += LIGHT_COLOR * (i.light.w * fall * fall * face);
+    }
     // Niebla por píxel: el color del vértice (sin niebla) hacia el del fondo, con la curva de la consola en la
     // profundidad de este píxel (lo que el GTE hacía en cada vértice).
-    var col = i.color;
+    var col = i.color * lf;
     if ((i.fogc & 0x1000000u) != 0u) {
         let z = max(i.fz, 0.001);
         let f = clamp(i.fog.x + i.fog.y / z + i.fog.z * z, 0.0, 1.0);
@@ -213,6 +238,8 @@ fn fs_draw(i: VOut) -> @location(0) vec4<f32> {
     }
     if ((i.tex & RAW) == 0u) {
         c = min(c * col / 128.0, vec3<f32>(31.0));
+    } else {
+        c = min(c * lf, vec3<f32>(31.0));
     }
     return vec4<f32>(c / 31.0, a);
 }
@@ -250,26 +277,52 @@ fn pbyte(k: u32, row: u32) -> u32 {
     return (h >> ((k & 1u) * 8u)) & 0xFFu;
 }
 
+/// Un píxel de 24 bits de la zona enseñada (x, y desde su esquina), entre 0 y 1.
+fn px24(x: i32, y: i32) -> vec3<f32> {
+    let xx = u32(clamp(x, 0, i32(pu.src.z) - 1));
+    let yy = u32(pu.src.y) + u32(clamp(y, 0, i32(pu.src.w) - 1));
+    let b = u32(pu.src.x) * 2u + xx * 3u;
+    return vec3<f32>(f32(pbyte(b, yy)), f32(pbyte(b + 1u, yy)), f32(pbyte(b + 2u, yy))) / 255.0;
+}
+
+/// Un píxel de 15 bits de la VRAM de la consola, entre 0 y 1 (sin salirse de la zona enseñada).
+fn px15(x: i32, y: i32) -> vec3<f32> {
+    let xx = u32(clamp(x, i32(pu.src.x), i32(pu.src.x + pu.src.z) - 1));
+    let yy = u32(clamp(y, i32(pu.src.y), i32(pu.src.y + pu.src.w) - 1));
+    return rgb15(textureLoad(pvram, vec2<u32>(xx & 1023u, yy & 511u), 0).r) / 31.0;
+}
+
+/// Los pesos del escalado nítido: cada píxel de la consola sigue siendo un cuadrado, con el borde suavizado en una
+/// franja de un píxel de la ventana (sin dientes ni píxeles de distinto ancho al escalar a un tamaño que no es múltiplo).
+fn sharp(p: vec2<f32>, w: vec2<f32>) -> vec2<f32> {
+    let f = fract(p - 0.5);
+    return clamp((f - 0.5) / max(w, vec2<f32>(0.001)) + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
+}
+
 @fragment
 fn fs_disp(i: DOut) -> @location(0) vec4<f32> {
     // Cuántos píxeles de la VRAM grande cubre uno de la ventana (antes de ramificar: las derivadas, en flujo uniforme).
     let p0 = (pu.src.xy + i.uv * pu.src.zw) * pu.scale / vec2<f32>(textureDimensions(hires));
     let fp = fwidth(p0) * vec2<f32>(textureDimensions(hires));
+    // En píxeles de la consola (2D y vídeo).
+    let pc = i.uv * pu.src.zw;
+    let wc = fwidth(pc);
     if (pu.mode == 3u) {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
+    // Vídeo (24 bits: 3 bytes por píxel sobre las palabras de 16 de la fila) y 2D de la VRAM: escalado nítido.
+    let base = vec2<i32>(floor(pc - 0.5));
+    let f = sharp(pc, wc);
     if (pu.mode == 2u) {
-        // 24 bits: 3 bytes por píxel sobre las palabras de 16 de la fila.
-        let x = u32(i.uv.x * pu.src.z);
-        let y = u32(pu.src.y) + u32(i.uv.y * pu.src.w);
-        let b = u32(pu.src.x) * 2u + x * 3u;
-        return vec4<f32>(f32(pbyte(b, y)), f32(pbyte(b + 1u, y)), f32(pbyte(b + 2u, y)), 255.0) / 255.0;
+        let c = mix(mix(px24(base.x, base.y), px24(base.x + 1, base.y), f.x),
+                    mix(px24(base.x, base.y + 1), px24(base.x + 1, base.y + 1), f.x), f.y);
+        return vec4<f32>(c, 1.0);
     }
     if (pu.mode == 1u) {
-        let x = u32(pu.src.x + i.uv.x * pu.src.z);
-        let y = u32(pu.src.y + i.uv.y * pu.src.w);
-        let t = textureLoad(pvram, vec2<u32>(x & 1023u, y & 511u), 0).r;
-        return vec4<f32>(rgb15(t) / 31.0, 1.0);
+        let o = vec2<i32>(pu.src.xy);
+        let c = mix(mix(px15(o.x + base.x, o.y + base.y), px15(o.x + base.x + 1, o.y + base.y), f.x),
+                    mix(px15(o.x + base.x, o.y + base.y + 1), px15(o.x + base.x + 1, o.y + base.y + 1), f.x), f.y);
+        return vec4<f32>(c, 1.0);
     }
     // La zona de pantalla de la VRAM grande, sin salirse de ella al filtrar. Si es más grande que la ventana, cada píxel
     // de la ventana es la media de los de la VRAM grande que cubre (hasta 4×4 muestras): bordes suavizados.
@@ -284,5 +337,10 @@ fn fs_disp(i: DOut) -> @location(0) vec4<f32> {
             acc += textureSampleLevel(hires, samp, clamp(p0 + o, lo, hi), 0.0).rgb;
         }
     }
-    return vec4<f32>(acc / f32(k.x * k.y), 1.0);
+    // Un tramado muy fino (medio paso de 8 bits, en un patrón de 4×4) antes de que la ventana lo deje en 8 bits: sin
+    // bandas en los degradados oscuros.
+    let b = vec2<u32>(i.p.xy) & vec2<u32>(3u);
+    var bayer = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
+    let dither = (bayer[b.y * 4u + b.x] + 0.5) / 16.0 - 0.5;
+    return vec4<f32>(acc / f32(k.x * k.y) + dither / 255.0, 1.0);
 }

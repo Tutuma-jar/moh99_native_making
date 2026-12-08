@@ -813,6 +813,7 @@ fn emit(cx: &Ctx, tri: &[Vert], p: &[([f32; 3], f32); 3], v3: &[V3], persp: bool
                     u: lf(cur.3.u, nxt.3.u),
                     v: lf(cur.3.v, nxt.3.v),
                     w: 1.0,
+                    c: [0, 1, 2].map(|i| lf(cur.3.c[i], nxt.3.c[i])),
                 };
                 poly.push((lerp3(cur.0, nxt.0, k), lf(cur.1, nxt.1), [lf(cur.2[0], nxt.2[0]), lf(cur.2[1], nxt.2[1])], v));
             }

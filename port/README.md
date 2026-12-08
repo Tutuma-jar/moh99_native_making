@@ -42,7 +42,7 @@ resolución de la consola y con los vértices en posiciones de subpíxel, así q
 defecto la escala es la que deja la imagen al menos al doble de las líneas de la pantalla del PC (de 4 a 8), y al
 reducirla a la ventana cada píxel es la media de los que cubre (hasta 4×4): los bordes salen suavizados. Las texturas
 lejanas (más de un texel por píxel de la ventana) toman la media de los texels que cubre cada píxel, hasta 4×4, para
-que no parpadeen al moverse; `MOH_TEXFILTER=0` las deja como en la consola. En los niveles hay además búfer de
+que no parpadeen al moverse; `MOH_TEXFILTER=0` las deja como en la consola (ver más abajo para las cercanas). En los niveles hay además búfer de
 profundidad para lo 3D del escenario (las entradas 2-0x1FD de la tabla de ordenación, con la profundidad de todos sus
 vértices; el cielo, el arma y el marcador siguen yendo por el orden de la tabla): lo que el juego pinta después gana
 aunque esté hasta `MOH_DEPTH_SLACK` unidades de SZ (8 por defecto; media entrada) más lejos por cada entrada de
@@ -64,6 +64,30 @@ pintando.
 
 Los compartimentos del escenario se leen enteros en cuanto el juego los pide. En la consola cada trozo se leía tras una
 lectura de la música, y uno entero tardaba de 8 a 10 segundos: yendo deprisa se llegaba a zonas sin escenario.
+
+Más mejoras de imagen en las misiones (todas con su interruptor para dejarlo como en la consola):
+- Distancia de dibujo (`MOH_DRAWDIST`, de 1 a 8 veces la de la consola, 4 por defecto; «Distancia de dibujo» en el
+  lanzador). El escenario se ve más lejos; lo que cae detrás del final de la tabla de ordenación va a su última
+  entrada antes del cielo y lo ordena el búfer de profundidad. Los objetos se ven a la distancia de siempre
+  (crates/moh/src/extras.rs).
+- Recorte cercano (`MOH_NEARCLIP=0` lo quita): los triángulos con un vértice detrás de la cámara se recortan en 3D en
+  vez de desaparecer, así que al pegarse a un muro ya no se abre (comp.rs y `port_near_model_tri` en render.c para los
+  modelos rígidos; los soldados no).
+- Niebla por píxel (`MOH_FOG=0`; «Niebla y cielo como en la consola» en el lanzador): la misma curva del GTE, pero en
+  cada píxel con su profundidad en vez de en cada vértice (fog.rs).
+- Cielo sin escalones (`MOH_SKYSMOOTH=0`): el horizonte del degradado sigue a la mirada de forma continua (sky.c).
+- Luz de los fogonazos (`MOH_FLASHLIGHT=0`; «Sin luz de los disparos»): cada disparo ilumina un instante lo que tiene
+  cerca, por píxel (light.rs, gfx.wgsl). Necesita los fotogramas intermedios, que saben dónde está cada vértice.
+- Texturas de cerca (`MOH_TEXFILTER`: 0 pixeladas, como en la consola; 1 nítidas, con el borde entre texels
+  suavizado, por defecto; 2 suaves, bilineal; «Texturas de cerca» en el lanzador), sin mezclar índices de paleta.
+- 400 marcas de bala en vez de 100 (`g_PortDecals`), el cuádruple de memoria de primitivas, sprites (humo, fogonazos)
+  en posiciones de subpíxel, color de 10 bits con tramado al presentar, y lo 2D y los vídeos escalados con borde nítido.
+- Pantallas de más de 60 Hz (`MOH_HZ=n` la fuerza): entre dos retrazados de la consola se presentan más imágenes
+  intermedias, con un retrazado de retraso.
+
+La distancia, el recorte cercano y el cielo cambian lo que el juego escribe en su memoria: van en las grabaciones y en
+la partida en red los pone el anfitrión. Las grabaciones de versiones anteriores no se repiten igual (la memoria de
+primitivas creció).
 `MOH_SCALE=n` fija la escala (de 1 a 8; «Resolución» en el lanzador), `MOH_SUBPIXEL=0` deja los vértices en píxeles enteros, como en la consola,
 y `MOH_RENDER=soft` pinta la ventana por software, con la imagen de la consola tal cual (también si falta la DLL o no hay
 tarjeta que valga). Las texturas van con corrección de perspectiva (necesita la precisión de subpíxel): la consola las
