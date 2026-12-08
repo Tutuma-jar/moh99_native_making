@@ -2,7 +2,7 @@
 //! `#[path]` (src/gfx.rs), así que los dos lados ven las mismas definiciones.
 
 /// Sube cuando cambia cualquier cosa de este archivo o de las funciones exportadas: moh.exe no carga una DLL de otra.
-pub const API_VERSION: u32 = 3;
+pub const API_VERSION: u32 = 4;
 
 /// Cómo se pinta una primitiva: lo que la GPU tenía puesto al recibirla.
 #[repr(C)]
@@ -27,6 +27,9 @@ pub struct Mode {
     pub raw: u32,
     /// 2D con el panorámico puesto (0/1): se estrecha a 3/4 para que, estirada la imagen a 16:9, guarde su proporción.
     pub hud: u32,
+    /// Con búfer de profundidad: la entrada de la tabla de ordenación (2-0x1FD, lo 3D del escenario, con la profundidad
+    /// de todos sus vértices), o -1 si va solo por el orden de la tabla (cielo, arma, marcador, 2D).
+    pub zbuf: i32,
 }
 
 /// Un vértice de la consola: posición (ya con el desplazamiento), color 0x00BBGGRR y coordenadas de textura. `w`, la

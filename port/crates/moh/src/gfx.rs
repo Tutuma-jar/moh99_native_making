@@ -39,6 +39,8 @@ pub struct Mode {
     pub raw: bool,
     /// 2D con el panorámico puesto.
     pub hud: bool,
+    /// Entrada de la tabla de ordenación, si va con búfer de profundidad (ver `api::Mode::zbuf`).
+    pub zbuf: Option<u32>,
 }
 
 impl Mode {
@@ -55,6 +57,7 @@ impl Mode {
             semi: self.semi.map_or(-1, |a| a as i32),
             raw: self.raw as u32,
             hud: self.hud as u32,
+            zbuf: self.zbuf.map_or(-1, |e| e as i32),
         }
     }
 }
@@ -635,6 +638,12 @@ fn persp_report() {
 // se deforme; los rellenos de todo el ancho (fundidos, destellos) no, para que sigan cubriendo la pantalla.
 
 static mut WIDE_ON: bool = false;
+static mut DEPTH_ON: bool = false;
+
+/// Hay nivel cargado y búfer de profundidad.
+pub fn depth() -> bool {
+    unsafe { DEPTH_ON }
+}
 
 /// El panorámico está puesto ahora (MOH_WIDE y un nivel cargado).
 pub fn wide() -> bool {
@@ -644,6 +653,9 @@ pub fn wide() -> bool {
 /// Se ha cargado el overlay `file`.
 pub fn on_overlay(file: &str) {
     fullview_overlay(file);
+    // Búfer de profundidad: solo en los niveles (en la shell las tablas son otras); MOH_DEPTH=0 lo quita.
+    let depth = std::env::var("MOH_DEPTH").map_or(true, |v| v != "0");
+    unsafe { DEPTH_ON = depth && (file == "LEVEL.BIN" || file == "LEVEL2P.BIN") };
     let cfg = std::env::var("MOH_WIDE").is_ok_and(|v| v != "0" && !v.is_empty());
     let on = cfg && (file == "LEVEL.BIN" || file == "LEVEL2P.BIN");
     unsafe {

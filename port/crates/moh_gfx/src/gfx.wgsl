@@ -25,6 +25,7 @@ struct VIn {
     @location(4) win: u32,
     @location(5) w: f32,
     @location(6) uvbox: u32,
+    @location(7) zb: f32,
 };
 
 struct VOut {
@@ -41,7 +42,9 @@ fn vs_draw(i: VIn) -> VOut {
     var o: VOut;
     let n = i.pos / du.size * 2.0 - 1.0;
     // Con w distinto de 1, la tarjeta interpola textura y color con corrección de perspectiva.
-    o.p = vec4<f32>(n.x * i.w, -n.y * i.w, 0.0, i.w);
+    // Profundidad 1/(8192·(w + zb)): más cerca, más grande, y entre 0 y 1 para todo w positivo (w, en unidades de SZ,
+    // nunca baja de 1/4096). Lo que no usa el búfer la ignora.
+    o.p = vec4<f32>(n.x * i.w, -n.y * i.w, i.w / (8192.0 * (i.w + i.zb)), i.w);
     o.uv = i.uv;
     o.color = vec3<f32>(f32(i.color & 0xFFu), f32((i.color >> 8u) & 0xFFu), f32((i.color >> 16u) & 0xFFu));
     o.tex = i.tex;

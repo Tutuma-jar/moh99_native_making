@@ -42,7 +42,13 @@ resolución de la consola y con los vértices en posiciones de subpíxel, así q
 defecto la escala es la que deja la imagen al menos al doble de las líneas de la pantalla del PC (de 4 a 8), y al
 reducirla a la ventana cada píxel es la media de los que cubre (hasta 4×4): los bordes salen suavizados. Las texturas
 lejanas (más de un texel por píxel de la ventana) toman la media de los texels que cubre cada píxel, hasta 4×4, para
-que no parpadeen al moverse; `MOH_TEXFILTER=0` las deja como en la consola.
+que no parpadeen al moverse; `MOH_TEXFILTER=0` las deja como en la consola. En los niveles hay además búfer de
+profundidad para lo 3D del escenario (las entradas 2-0x1FD de la tabla de ordenación, con la profundidad de todos sus
+vértices; el cielo, el arma y el marcador siguen yendo por el orden de la tabla): lo que el juego pinta después gana
+aunque esté hasta `MOH_DEPTH_SLACK` unidades de SZ (8 por defecto; media entrada) más lejos por cada entrada de
+diferencia, así que se respetan los polígonos que los diseñadores taparon a propósito por el orden (molduras, marcas,
+sangre) y solo se corrige lo que de verdad se cruza. Lo semitransparente lo mira pero no lo escribe. `MOH_DEPTH=0` lo
+quita.
 `MOH_SCALE=n` fija la escala (de 1 a 8; «Resolución» en el lanzador), `MOH_SUBPIXEL=0` deja los vértices en píxeles enteros, como en la consola,
 y `MOH_RENDER=soft` pinta la ventana por software, con la imagen de la consola tal cual (también si falta la DLL o no hay
 tarjeta que valga). Las texturas van con corrección de perspectiva (necesita la precisión de subpíxel): la consola las

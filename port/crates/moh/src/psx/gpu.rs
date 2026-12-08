@@ -98,6 +98,8 @@ struct Gpu {
     check_mask: bool,
     /// Lo que se está pintando es 2D (para el panorámico, gfx.rs): lo que cuelga de la entrada 0 de una vista.
     hud: bool,
+    /// Entrada de la tabla de ordenación que se está pintando (0x1FF la primera, 0 la última), o None fuera de una.
+    ot_entry: Option<u32>,
     disp: Display,
 }
 
@@ -119,6 +121,7 @@ static mut GPU: Gpu = Gpu {
     set_mask: false,
     check_mask: false,
     hud: true,
+    ot_entry: None,
     disp: Display { x: 0, y: 0, w: 320, h: 240, rgb24: false, enabled: false },
 };
 static mut DRAW_SYNC_CB: Option<unsafe extern "C" fn()> = None;
@@ -473,7 +476,8 @@ impl Gpu {
                     crate::gfx::persp_stat(&pos[..n], area);
                 }
                 // Corrección de perspectiva solo si se sabe la profundidad de todos sus vértices.
-                if hv[..n].iter().any(|v| v.w.is_nan()) {
+                let known = !hv[..n].iter().any(|v| v.w.is_nan());
+                if !known {
                     hv.iter_mut().for_each(|v| v.w = 1.0);
                 }
                 let tex = textured.then_some(clut);
@@ -484,7 +488,10 @@ impl Gpu {
                     self.triangle([vs[1], vs[2], vs[3]], gouraud, tex, semi, raw);
                 }
                 if crate::gfx::active() {
-                    let m = self.hw_mode(tex, semi, raw);
+                    let mut m = self.hw_mode(tex, semi, raw);
+                    // Búfer de profundidad para lo 3D del escenario: las entradas 2-0x1FD (en la 0x1FF y la 0x1FE van
+                    // el cielo, las estrellas y la luna; en la 1, el arma, la mira y el visor; en la 0, el marcador).
+                    m.zbuf = self.ot_entry.filter(|e| known && crate::gfx::depth() && (2..=0x1FD).contains(e));
                     // Los mismos que descarta la GPU (más de 1023×511), con las posiciones enteras.
                     let fits = |t: [usize; 3]| {
                         let (xs, ys) = (t.map(|i| vs[i].x), t.map(|i| vs[i].y));
@@ -624,6 +631,7 @@ impl Gpu {
             semi: semi.then_some(self.abr),
             raw,
             hud: self.hud && crate::gfx::wide(),
+            zbuf: None,
         }
     }
 }
@@ -816,6 +824,7 @@ pub unsafe extern "C" fn DrawOTag(ot: *const u32) {
     // vista), y marcador, textos y mira cuelgan de la entrada 0 de cada vista. Lo que no es una de esas tablas
     // (pantallas de carga, una sola primitiva) es todo 2D.
     g.hud = true;
+    g.ot_entry = None;
     loop {
         let tag = *p;
         let len = (tag >> 24) as usize;
@@ -825,6 +834,7 @@ pub unsafe extern "C" fn DrawOTag(ot: *const u32) {
             let d = (ot as usize - p as usize) / 4;
             if (ot as usize - p as usize) % 4 == 0 && d < 0x400 {
                 g.hud = d % 0x200 == 0x1FF;
+                g.ot_entry = Some(0x1FF - (d % 0x200) as u32);
             }
         }
         let next = tag & OT_END;
@@ -838,6 +848,7 @@ pub unsafe extern "C" fn DrawOTag(ot: *const u32) {
             break;
         }
     }
+    g.ot_entry = None;
     crate::gfx::end_draw(true);
     after_draw();
     crate::psx::sys::add_raster(t0.elapsed());

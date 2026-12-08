@@ -44,6 +44,11 @@ struct V {
     /// Las coordenadas de textura mínimas y máximas del triángulo (u, v, u, v; un byte cada una): con la corrección
     /// de perspectiva, un error de redondeo en el borde no puede tomar el texel de al lado.
     uvbox: u32,
+    /// Lo que se suma a la profundidad (en unidades de SZ) por la entrada de la tabla de ordenación: lo que el juego
+    /// pinta después gana aunque esté un poco detrás (`depth_slack` por entrada de diferencia). Así se respetan los
+    /// polígonos que se tapan a propósito por el orden (molduras, marcas de bala, sangre, chispas) y solo se corrigen
+    /// los que se cruzan de verdad.
+    zb: f32,
 }
 
 const TEXTURED: u32 = 1 << 23;
@@ -54,8 +59,15 @@ const PASS_SHIFT: u32 = 26;
 /// Modo de semitransparencia (para el alfa que usan los modos 0 y 3).
 const ABR_SHIFT: u32 = 28;
 
-/// Qué tubería: opaca o uno de los cuatro modos de semitransparencia.
+/// Qué tubería: opaca o uno de los cuatro modos de semitransparencia (de 0 a 4), más `PIPES_PER_Z` por el uso del búfer
+/// de profundidad: sin él (solo el orden de la tabla), mirándolo y escribiéndolo, o solo mirándolo (semitransparente).
 const PIPE_OPAQUE: usize = 0;
+const PIPES_PER_Z: usize = 5;
+const Z_OFF: usize = 0;
+const Z_WRITE: usize = 1;
+const Z_TEST: usize = 2;
+/// Formato del búfer de profundidad: 1/w (más cerca, más grande; se borra a 0).
+const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 struct Batch {
     pipe: usize,
@@ -96,6 +108,11 @@ struct Gfx {
     hires: wgpu::Texture,
     scratch: wgpu::Texture,
     hires_view: wgpu::TextureView,
+    depth_view: wgpu::TextureView,
+    /// Borrar el búfer de profundidad en la próxima pasada (al empezar cada tabla de ordenación).
+    clear_depth: bool,
+    /// Unidades de SZ por entrada de la tabla (`MOH_DEPTH_SLACK`; una entrada son 16).
+    depth_slack: f32,
     pipes: Vec<wgpu::RenderPipeline>,
     draw_bg: wgpu::BindGroup,
     disp_pipe: wgpu::RenderPipeline,
@@ -249,6 +266,8 @@ impl Gfx {
         let rgba = wgpu::TextureFormat::Rgba8Unorm;
         let hires = tex("hires", hw, hh, rgba, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING | U::COPY_SRC | U::COPY_DST);
         let scratch = tex("scratch", hw, hh, rgba, U::COPY_SRC | U::COPY_DST);
+        let depth = tex("depth", hw, hh, DEPTH, U::RENDER_ATTACHMENT);
+        let depth_view = depth.create_view(&Default::default());
         let native_view = native.create_view(&Default::default());
         let hires_view = hires.create_view(&Default::default());
 
@@ -320,7 +339,7 @@ impl Gfx {
             bind_group_layouts: &[Some(&draw_bgl)],
             immediate_size: 0,
         });
-        let attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Uint32, 3 => Uint32, 4 => Uint32, 5 => Float32, 6 => Uint32];
+        let attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Uint32, 3 => Uint32, 4 => Uint32, 5 => Float32, 6 => Uint32, 7 => Float32];
         use wgpu::{BlendFactor as F, BlendOperation as O};
         let blends = [
             None,
@@ -329,9 +348,15 @@ impl Gfx {
             blend(O::ReverseSubtract, F::One, F::One),       // 2: B - F
             blend(O::Add, F::SrcAlpha, F::One),              // 3: B + F/4
         ];
-        let pipes = blends
+        let zstates = [
+            (false, wgpu::CompareFunction::Always),
+            (true, wgpu::CompareFunction::GreaterEqual),
+            (false, wgpu::CompareFunction::GreaterEqual),
+        ];
+        let pipes = zstates
             .iter()
-            .map(|b| {
+            .flat_map(|z| blends.iter().map(move |b| (*z, b)))
+            .map(|((zw, zc), b)| {
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("draw"),
                     layout: Some(&draw_layout),
@@ -346,7 +371,13 @@ impl Gfx {
                         })],
                     },
                     primitive: wgpu::PrimitiveState::default(),
-                    depth_stencil: None,
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: DEPTH,
+                        depth_write_enabled: Some(zw),
+                        depth_compare: Some(zc),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
                     multisample: Default::default(),
                     fragment: Some(wgpu::FragmentState {
                         module: &shader,
@@ -445,6 +476,9 @@ impl Gfx {
             hires,
             scratch,
             hires_view,
+            depth_view,
+            clear_depth: true,
+            depth_slack: std::env::var("MOH_DEPTH_SLACK").ok().and_then(|v| v.parse().ok()).unwrap_or(8.0),
             pipes,
             draw_bg,
             disp_pipe,
@@ -486,11 +520,19 @@ impl Gfx {
                     resolve_target: None,
                     ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
                 })],
-                depth_stencil_attachment: None,
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: if self.clear_depth { wgpu::LoadOp::Clear(0.0) } else { wgpu::LoadOp::Load },
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            self.clear_depth = false;
             pass.set_bind_group(0, &self.draw_bg, &[]);
             pass.set_vertex_buffer(0, self.vbuf.slice(..));
             let mut cur = usize::MAX;
@@ -604,6 +646,8 @@ impl Gfx {
             };
             b(|p| p.u, false) | b(|p| p.v, false) << 8 | b(|p| p.u, true) << 16 | b(|p| p.v, true) << 24
         };
+        let zb = if m.zbuf >= 0 { m.zbuf as f32 * self.depth_slack } else { 0.0 };
+        let (zw, zt) = if m.zbuf >= 0 { (Z_WRITE * PIPES_PER_Z, Z_TEST * PIPES_PER_Z) } else { (Z_OFF, Z_OFF) };
         let mk = |p: &Vert, flags: u32, uvbox: u32| V {
             pos: [p.x * s, p.y * s],
             uv: [p.u, p.v],
@@ -612,6 +656,7 @@ impl Gfx {
             win: m.win,
             w: p.w,
             uvbox,
+            zb,
         };
         let build = |flags: u32| {
             vs.chunks(3).flat_map(|t| {
@@ -621,16 +666,16 @@ impl Gfx {
             .collect::<Vec<_>>()
         };
         if m.semi < 0 {
-            self.push(PIPE_OPAQUE, sc, &build(0));
+            self.push(zw + PIPE_OPAQUE, sc, &build(0));
             return;
         }
         let abr = (m.semi & 3) as u32;
         if !textured {
-            self.push(1 + abr as usize, sc, &build(abr << ABR_SHIFT));
+            self.push(zt + 1 + abr as usize, sc, &build(abr << ABR_SHIFT));
         } else {
             // Los texels con el bit 15 a 0 son opacos aunque la primitiva sea semitransparente.
-            self.push(PIPE_OPAQUE, sc, &build(1 << PASS_SHIFT));
-            self.push(1 + abr as usize, sc, &build((2 << PASS_SHIFT) | (abr << ABR_SHIFT)));
+            self.push(zw + PIPE_OPAQUE, sc, &build(1 << PASS_SHIFT));
+            self.push(zt + 1 + abr as usize, sc, &build((2 << PASS_SHIFT) | (abr << ABR_SHIFT)));
         }
     }
 
@@ -655,6 +700,7 @@ impl Gfx {
             win: 0,
             w: 1.0,
             uvbox: 0,
+            zb: 0.0,
         };
         let (a, b, c, d) = (p(0, 0), p(w, 0), p(0, h), p(w, h));
         self.push(PIPE_OPAQUE, sc, &[a, b, c, b, c, d]);
@@ -860,6 +906,7 @@ pub extern "C" fn gfx_fill(x: i32, y: i32, w: i32, h: i32, color: u32) {
             semi: -1,
             raw: 0,
             hud: 0,
+            zbuf: -1,
         };
         g.quad(&m, x as f32, y as f32, w as f32, h as f32, color, (0.0, 0.0));
     }
@@ -886,6 +933,7 @@ pub extern "C" fn gfx_upload(x: i32, y: i32, w: i32, h: i32) {
 pub extern "C" fn gfx_begin_draw() {
     if let Some(g) = gfx() {
         g.sync_native();
+        g.clear_depth = true;
     }
 }
 
