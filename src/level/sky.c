@@ -249,6 +249,9 @@ void Sky_InitGradient(void) {
     g_SkyHalfB = b >> 1;
     /* Ocho bandas de 30 de alto desde el borde de abajo (la primera, de 210 a 240) hasta arriba, a todo el ancho, en
        cada búfer; el color lo pone Sky_DrawGradient. */
+#ifdef PORT
+    port_gfx_plain(g_SkyBands, sizeof(POLY_G4) * 16);
+#endif
     for (; j < 2; j++) {
         s16 y = 0xD2;
         s32 i = 0;

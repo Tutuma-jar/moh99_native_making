@@ -596,6 +596,21 @@ pub fn exact(addr: usize, words: &[u32]) -> Option<[VPos; 3]> {
     (0..3).all(|i| sxy[i] == words[i]).then_some(*pos)
 }
 
+/// Primitivas 2D en píxeles fijos (desde, hasta): sus vértices no se buscan en la tabla del GTE.
+static PLAIN: std::sync::Mutex<(usize, usize)> = std::sync::Mutex::new((0, 0));
+
+/// sky.c: las primitivas de `p` (`bytes` bytes) son 2D en píxeles fijos (las bandas del degradado del cielo).
+#[no_mangle]
+pub extern "C" fn port_gfx_plain(p: *const u8, bytes: u32) {
+    *PLAIN.lock().unwrap() = (p as usize, p as usize + bytes as usize);
+}
+
+/// ¿Está la orden en `addr` entre las primitivas 2D en píxeles fijos?
+pub fn plain(addr: usize) -> bool {
+    let (a, b) = *PLAIN.lock().unwrap();
+    addr >= a && addr < b
+}
+
 /// Acaba un dibujo (DrawOTag).
 pub fn exact_rotate() {
     let s = exact_st();

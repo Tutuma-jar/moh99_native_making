@@ -827,6 +827,8 @@ s32 port_world_far(s32 far);
    enlazado en `ot`, que devuelve por dónde siguen las primitivas. */
 s32 port_near_clip(void);
 s32 port_sky_smooth(void);
+/* Las primitivas de `p` son 2D en píxeles fijos: la tarjeta no busca sus vértices entre los del GTE (gfx.rs). */
+void port_gfx_plain(void *p, u32 bytes);
 void port_flash_light(MATRIX *cam, SVECTOR *pos);
 void *port_near_model_tri(void *prim, void *end, void *verts, void *tri, u32 *cols, u32 *ot);
 void port_assert_fail(const char *file, s32 line);

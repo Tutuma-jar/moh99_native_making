@@ -472,21 +472,30 @@ impl Gpu {
                     hv[vi] = crate::gfx::Vert { x: 0.0, y: 0.0, color: cw & 0xFF_FFFF, u: vx.u as f32, v: vx.v as f32, w: 1.0, c: [0.0; 3] };
                 }
                 let mut pos = [crate::gfx::VPos::default(); 4];
-                crate::gfx::polygon_pos(&words[..n], &mut pos[..n]);
-                // Los vértices que el C guardó desde el GTE (port_gte_stsxy) dicen dónde caen de verdad.
-                for i in 0..n {
-                    if addrs[i] != 0 {
-                        if let Some(e) = crate::gfx::vert_exact(addrs[i], words[i]) {
-                            pos[i] = e;
+                // Lo 2D que el juego pone en píxeles fijos (las bandas del cielo, gfx::plain) va donde dice: si una
+                // esquina coincide con el píxel de un vértice 3D, no debe tomar su posición (abría rayas negras).
+                if crate::gfx::plain(self.pkt) {
+                    for (p, &w) in pos.iter_mut().zip(&words).take(n) {
+                        let sx = |v: u32| (((v << 21) as i32) >> 21) as f32;
+                        *p = crate::gfx::VPos { x: sx(w & 0xFFFF), y: sx(w >> 16), w: f32::NAN, ..Default::default() };
+                    }
+                } else {
+                    crate::gfx::polygon_pos(&words[..n], &mut pos[..n]);
+                    // Los vértices que el C guardó desde el GTE (port_gte_stsxy) dicen dónde caen de verdad.
+                    for i in 0..n {
+                        if addrs[i] != 0 {
+                            if let Some(e) = crate::gfx::vert_exact(addrs[i], words[i]) {
+                                pos[i] = e;
+                            }
                         }
                     }
-                }
-                crate::gfx::sprite_subpixel(&words[..n], &mut pos[..n]);
-                // Los triángulos que recorta comp.rs dicen sus posiciones exactas (las de la tabla pueden estar
-                // recortadas a ±1023 y repetidas).
-                if n == 3 {
-                    if let Some(e) = crate::gfx::exact(self.pkt, &words[..3]) {
-                        pos[..3].copy_from_slice(&e);
+                    crate::gfx::sprite_subpixel(&words[..n], &mut pos[..n]);
+                    // Los triángulos que recorta comp.rs dicen sus posiciones exactas (las de la tabla pueden estar
+                    // recortadas a ±1023 y repetidas).
+                    if n == 3 {
+                        if let Some(e) = crate::gfx::exact(self.pkt, &words[..3]) {
+                            pos[..3].copy_from_slice(&e);
+                        }
                     }
                 }
                 for (h, p) in hv.iter_mut().zip(&pos).take(n) {
