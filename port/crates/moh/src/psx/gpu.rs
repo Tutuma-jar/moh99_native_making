@@ -564,6 +564,18 @@ impl Gpu {
                     let mut out = Vec::with_capacity(6);
                     let mut out3 = Vec::with_capacity(6);
                     for t in [[0, 1, 2], [1, 2, 3]].into_iter().take(n - 2) {
+                        // Muy cerca de la cámara o detrás (un cuerpo en el suelo al pasar por encima): recortado contra
+                        // el plano cercano con su posición en el espacio de la cámara; sin ella, fuera (la consola lo
+                        // pintaba con los vértices en el borde, estirado por toda la pantalla).
+                        let near = |i: usize| pos[i].proj[0] * NEAR_K;
+                        if known && t.iter().any(|&i| pos[i].w < near(i)) {
+                            if t.iter().all(|&i| pos[i].proj[0] > 0.0) {
+                                let (o, o3) = near_clip(t.map(|i| (hv[i], pos[i])), (self.ox, self.oy));
+                                out.extend(o);
+                                out3.extend(o3);
+                            }
+                            continue;
+                        }
                         if big_ok || fits(t) {
                             out.extend(t.map(|i| hv[i]));
                             out3.extend(t.map(|i| pos[i].v3));
@@ -1313,4 +1325,62 @@ mod tests {
             assert_eq!(vram()[20 * VRAM_W + 20], 0);
         }
     }
+}
+
+/// El plano cercano para lo que no recorta el juego: a esta fracción de H (la consola ya no sabía dividir por debajo
+/// de H/2).
+const NEAR_K: f32 = 0.5;
+
+/// Recorta el triángulo `t` (vértices de la tarjeta y sus posiciones) contra el plano cercano z = H·NEAR_K en el
+/// espacio de la cámara; los vértices nuevos, proyectados como el GTE (y desplazados `off`) y con uv, color y lo 3D
+/// interpolados. Hasta dos triángulos.
+fn near_clip(
+    t: [(crate::gfx::Vert, crate::gfx::VPos); 3],
+    off: (i32, i32),
+) -> (Vec<crate::gfx::Vert>, Vec<crate::interp::V3>) {
+    let zn = t[0].1.proj[0] * NEAR_K;
+    let inside = |v: &(crate::gfx::Vert, crate::gfx::VPos)| v.1.cam[2] >= zn;
+    let lerp = |a: f32, b: f32, k: f32| a + (b - a) * k;
+    let cut = |a: &(crate::gfx::Vert, crate::gfx::VPos), b: &(crate::gfx::Vert, crate::gfx::VPos)| {
+        let k = (zn - a.1.cam[2]) / (b.1.cam[2] - a.1.cam[2]);
+        let c: [f32; 3] = std::array::from_fn(|i| lerp(a.1.cam[i], b.1.cam[i], k));
+        let [h, ofx, ofy] = a.1.proj;
+        let kx = if crate::gfx::wide() { 0.75 } else { 1.0 };
+        let col = (0..3).fold(0u32, |acc, s| {
+            let (ca, cb) = (((a.0.color >> (s * 8)) & 0xFF) as f32, ((b.0.color >> (s * 8)) & 0xFF) as f32);
+            acc | ((lerp(ca, cb, k).round() as u32).min(255) << (s * 8))
+        });
+        let v = crate::gfx::Vert {
+            x: ofx + c[0] * h / zn * kx + off.0 as f32,
+            y: ofy + c[1] * h / zn + off.1 as f32,
+            color: col,
+            u: lerp(a.0.u, b.0.u, k),
+            v: lerp(a.0.v, b.0.v, k),
+            w: zn,
+            c: std::array::from_fn(|i| lerp(a.0.c[i], b.0.c[i], k)),
+        };
+        // Lo 3D (fotogramas intermedios): el del vértice de dentro, con la posición interpolada.
+        let mut v3 = if inside(a) { a.1.v3 } else { b.1.v3 };
+        v3.c = std::array::from_fn(|i| lerp(a.1.v3.c[i], b.1.v3.c[i], k));
+        (v, v3)
+    };
+    let mut poly: Vec<(crate::gfx::Vert, crate::interp::V3)> = Vec::with_capacity(4);
+    for i in 0..3 {
+        let (a, b) = (&t[i], &t[(i + 1) % 3]);
+        if inside(a) {
+            poly.push((a.0, a.1.v3));
+        }
+        if inside(a) != inside(b) {
+            poly.push(cut(a, b));
+        }
+    }
+    let mut o = Vec::new();
+    let mut o3 = Vec::new();
+    for k in 1..poly.len().saturating_sub(1) {
+        for j in [0, k, k + 1] {
+            o.push(poly[j].0);
+            o3.push(poly[j].1);
+        }
+    }
+    (o, o3)
 }

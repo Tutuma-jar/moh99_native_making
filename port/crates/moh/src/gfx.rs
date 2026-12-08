@@ -465,6 +465,10 @@ pub struct VPos {
     pub src: Src,
     /// Lo 3D del vértice (interp.rs), si se sabe.
     pub v3: crate::interp::V3,
+    /// Posición en el espacio de la cámara (en las unidades de `w`) y con qué se proyectó: H y centro (OFX, OFY); H = 0
+    /// si no se sabe. Para recortar contra el plano cercano lo que pasa muy cerca o detrás de la cámara (gpu.rs).
+    pub cam: [f32; 3],
+    pub proj: [f32; 3],
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -477,7 +481,7 @@ struct Exact {
     prev: std::collections::HashMap<usize, ([u32; 3], [VPos; 3])>,
     /// La última proyección del GTE (`note_last`).
     last: VPos,
-    /// Las tres últimas, de la más antigua a la última (None: detrás de la cámara): las de un RTPT.
+    /// Las tres últimas, de la más antigua a la última (None: un SXY escrito a mano, no una proyección): las de un RTPT.
     last3: [Option<VPos>; 3],
     /// Palabras de posición que el C guardó desde el GTE (`port_gte_stsxy`): dirección -> (palabra, posición exacta).
     vcur: std::collections::HashMap<usize, (u32, VPos)>,
@@ -491,22 +495,14 @@ fn exact_st() -> &'static mut Exact {
 }
 
 /// El GTE acaba de proyectar un vértice: dónde cae de verdad (sin recortar), su profundidad y lo 3D.
-pub fn note_last(x: f32, y: f32, w: f32, v3: crate::interp::V3) {
+/// `w` <= 0: detrás de la cámara (x e y no valen; `cam` y `proj`, sí).
+pub fn note_last(x: f32, y: f32, w: f32, v3: crate::interp::V3, cam: [f32; 3], proj: [f32; 3]) {
     if !active() {
         return;
     }
     let s = exact_st();
-    s.last = VPos { x, y, w, src: Src::Odd, v3 };
+    s.last = VPos { x, y, w, src: Src::Odd, v3, cam, proj };
     s.last3 = [s.last3[1], s.last3[2], Some(s.last)];
-}
-
-/// El GTE acaba de proyectar un vértice detrás de la cámara (sin posición).
-pub fn note_last_none() {
-    if !active() {
-        return;
-    }
-    let s = exact_st();
-    s.last3 = [s.last3[1], s.last3[2], None];
 }
 
 /// Alguien escribió un registro SXY del GTE a mano (MTC2 12-15): esa entrada ya no es una proyección.
@@ -559,15 +555,16 @@ pub fn vert_exact(addr: usize, word: u32) -> Option<VPos> {
     let s = exact_st();
     let &(w, p) = s.vcur.get(&addr).or_else(|| s.vprev.get(&addr))?;
     // La GPU mira 11 bits de cada coordenada.
-    (w & 0x07FF_07FF == word & 0x07FF_07FF && p.w > 0.0).then_some(p)
+    // Detrás de la cámara (w <= 0) también vale: gpu.rs lo recorta con su posición en el espacio de la cámara.
+    (w & 0x07FF_07FF == word & 0x07FF_07FF && (p.w > 0.0 || p.proj[0] > 0.0)).then_some(p)
 }
 
-/// La última proyección del GTE, si cayó delante de la cámara.
+/// La última proyección del GTE (`w` <= 0: detrás de la cámara).
 pub fn last_one() -> Option<VPos> {
     exact_st().last3[2]
 }
 
-/// Las tres últimas proyecciones del GTE (las de un RTPT, en orden), si todas cayeron delante de la cámara.
+/// Las tres últimas proyecciones del GTE (las de un RTPT, en orden; `w` <= 0: detrás de la cámara).
 pub fn last3_exact() -> Option<[VPos; 3]> {
     let l = exact_st().last3;
     Some([l[0]?, l[1]?, l[2]?])
@@ -677,7 +674,7 @@ pub fn polygon_pos(words: &[u32], out: &mut [VPos]) {
     let mut any_multi = false;
     for i in 0..n {
         let int = (sx(words[i] & 0xFFFF), sx(words[i] >> 16));
-        out[i] = VPos { x: int.0, y: int.1, w: f32::NAN, src: Src::Missing, v3: Default::default() };
+        out[i] = VPos { x: int.0, y: int.1, w: f32::NAN, src: Src::Missing, ..Default::default() };
         let mut all = [cands[i][0]; PX_CANDS];
         let found = px_lookup(words[i], &mut all);
         if found == 0 {
@@ -770,6 +767,7 @@ pub fn polygon_pos(words: &[u32], out: &mut [VPos]) {
             } else {
                 Src::Exact
             },
+            ..Default::default()
         };
     }
     if !known {
