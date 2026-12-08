@@ -68,7 +68,11 @@ struct Batch {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct DrawUni {
     size: [f32; 2],
-    _pad: [f32; 2],
+    /// 1: las texturas lejanas, filtradas (`MOH_TEXFILTER=0` las deja como en la consola).
+    flags: u32,
+    /// Píxeles de `hires` por píxel de la ventana (lo que se reduce al presentar), para filtrar las texturas lejanas
+    /// según lo que se ve.
+    per_px: f32,
 }
 
 #[repr(C)]
@@ -97,6 +101,9 @@ struct Gfx {
     disp_pipe: wgpu::RenderPipeline,
     disp_bg: wgpu::BindGroup,
     disp_uni: wgpu::Buffer,
+    draw_uni: wgpu::Buffer,
+    draw_flags: u32,
+    per_px: f32,
     vbuf: wgpu::Buffer,
     verts: Vec<V>,
     batches: Vec<Batch>,
@@ -267,7 +274,12 @@ impl Gfx {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        queue.write_buffer(&draw_uni, 0, bytemuck::bytes_of(&DrawUni { size: [hw as f32, hh as f32], _pad: [0.0; 2] }));
+        let flags = std::env::var("MOH_TEXFILTER").map_or(1, |v| (v != "0") as u32);
+        queue.write_buffer(&draw_uni, 0, bytemuck::bytes_of(&DrawUni {
+                size: [hw as f32, hh as f32],
+                flags,
+                per_px: 1.0,
+            }));
         let uni_entry = |binding, visibility| wgpu::BindGroupLayoutEntry {
             binding,
             visibility,
@@ -291,7 +303,7 @@ impl Gfx {
         let draw_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("draw"),
             entries: &[
-                uni_entry(0, wgpu::ShaderStages::VERTEX),
+                uni_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
                 tex_entry(1, wgpu::TextureSampleType::Uint),
             ],
         });
@@ -438,6 +450,9 @@ impl Gfx {
             disp_pipe,
             disp_bg,
             disp_uni,
+            draw_uni,
+            draw_flags: flags,
+            per_px: 1.0,
             vbuf,
             verts: Vec::new(),
             batches: Vec::new(),
@@ -722,6 +737,13 @@ impl Gfx {
             };
             let (w, h) = (width as f32, height as f32);
             let (vw, vh) = if w / h > aspect { (h * aspect, h) } else { (w, w / aspect) };
+            // Para el filtro de las texturas lejanas del siguiente fotograma: cuánto se reduce.
+            let per_px = if mode == 0 { (src[3] * self.scale as f32 / vh).max(1.0) } else { 1.0 };
+            if (per_px - self.per_px).abs() > 0.01 {
+                self.per_px = per_px;
+                let d = DrawUni { size: [(VRAM_W as u32 * self.scale) as f32, (VRAM_H as u32 * self.scale) as f32], flags: self.draw_flags, per_px };
+                self.queue.write_buffer(&self.draw_uni, 0, bytemuck::bytes_of(&d));
+            }
             pass.set_viewport((w - vw) / 2.0, (h - vh) / 2.0, vw, vh, 0.0, 1.0);
             pass.set_pipeline(&self.disp_pipe);
             pass.set_bind_group(0, &self.disp_bg, &[]);

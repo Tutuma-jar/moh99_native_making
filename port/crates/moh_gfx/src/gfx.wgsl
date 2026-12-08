@@ -4,9 +4,14 @@ const TEXTURED: u32 = 0x800000u;
 const RAW: u32 = 0x1000000u;
 const DIRECT: u32 = 0x2000000u;
 
+const FILTER_FAR: u32 = 1u;
+
 struct DrawUni {
     size: vec2<f32>,
-    pad: vec2<f32>,
+    /// FILTER_FAR: las texturas lejanas, con la media de los texels que cubre cada píxel.
+    flags: u32,
+    /// Píxeles de la VRAM grande por píxel de la ventana.
+    per_px: f32,
 };
 
 @group(0) @binding(0) var<uniform> du: DrawUni;
@@ -64,8 +69,44 @@ fn alpha_for(tex: u32) -> f32 {
     return 1.0;
 }
 
+/// El texel de la textura del polígono en `uvf` (15 bits y el de semitransparencia; 0 es transparente).
+fn fetch(uvf: vec2<f32>, tex: u32, win: u32, uvbox: u32) -> u32 {
+    // Dentro de las coordenadas del triángulo (y su último texel): el redondeo en un borde no toma el de al lado
+    // (uvbox 0: sin límite).
+    let lo = vec2<f32>(f32(uvbox & 255u), f32((uvbox >> 8u) & 255u));
+    let hi = vec2<f32>(f32((uvbox >> 16u) & 255u), f32(uvbox >> 24u)) + 0.999;
+    var uv = max(uvf, vec2<f32>(0.0));
+    if (uvbox != 0u) {
+        uv = clamp(uvf, lo, hi);
+    }
+    var u = u32(floor(uv.x)) & 255u;
+    var v = u32(floor(uv.y)) & 255u;
+    let mx = win & 31u;
+    let my = (win >> 5u) & 31u;
+    let ox = (win >> 10u) & 31u;
+    let oy = (win >> 15u) & 31u;
+    u = (u & ~(mx * 8u)) | ((ox & mx) * 8u);
+    v = (v & ~(my * 8u)) | ((oy & my) * 8u);
+    let tpx = ((tex >> 16u) & 15u) * 64u;
+    let tpy = ((tex >> 20u) & 1u) * 256u;
+    let depth = (tex >> 21u) & 3u;
+    let clut = tex & 0xFFFFu;
+    let cx = (clut & 63u) * 16u;
+    let cy = (clut >> 6u) & 511u;
+    if (depth == 0u) {
+        let w = vram_at(tpx + u / 4u, tpy + v);
+        return vram_at(cx + ((w >> ((u & 3u) * 4u)) & 15u), cy);
+    } else if (depth == 1u) {
+        let w = vram_at(tpx + u / 2u, tpy + v);
+        return vram_at(cx + ((w >> ((u & 1u) * 8u)) & 255u), cy);
+    }
+    return vram_at(tpx + u, tpy + v);
+}
+
 @fragment
 fn fs_draw(i: VOut) -> @location(0) vec4<f32> {
+    // Cuántos texels cubre un píxel de la ventana (antes de ramificar: las derivadas, en flujo uniforme).
+    let fp = fwidth(i.uv) * du.per_px;
     let a = alpha_for(i.tex);
     if ((i.tex & DIRECT) != 0u) {
         let t = vram_at(u32(max(i.uv.x, 0.0)), u32(max(i.uv.y, 0.0)));
@@ -74,37 +115,33 @@ fn fs_draw(i: VOut) -> @location(0) vec4<f32> {
     if ((i.tex & TEXTURED) == 0u) {
         return vec4<f32>(i.color / 255.0, a);
     }
-    // Dentro de las coordenadas del triángulo (y su último texel): el redondeo en un borde no toma el de al lado
-    // (uvbox 0: sin límite).
-    let lo = vec2<f32>(f32(i.uvbox & 255u), f32((i.uvbox >> 8u) & 255u));
-    let hi = vec2<f32>(f32((i.uvbox >> 16u) & 255u), f32(i.uvbox >> 24u)) + 0.999;
-    var uv = max(i.uv, vec2<f32>(0.0));
-    if (i.uvbox != 0u) {
-        uv = clamp(i.uv, lo, hi);
-    }
-    var u = u32(floor(uv.x)) & 255u;
-    var v = u32(floor(uv.y)) & 255u;
-    let mx = i.win & 31u;
-    let my = (i.win >> 5u) & 31u;
-    let ox = (i.win >> 10u) & 31u;
-    let oy = (i.win >> 15u) & 31u;
-    u = (u & ~(mx * 8u)) | ((ox & mx) * 8u);
-    v = (v & ~(my * 8u)) | ((oy & my) * 8u);
-    let tpx = ((i.tex >> 16u) & 15u) * 64u;
-    let tpy = ((i.tex >> 20u) & 1u) * 256u;
-    let depth = (i.tex >> 21u) & 3u;
-    let clut = i.tex & 0xFFFFu;
-    let cx = (clut & 63u) * 16u;
-    let cy = (clut >> 6u) & 511u;
-    var t: u32;
-    if (depth == 0u) {
-        let w = vram_at(tpx + u / 4u, tpy + v);
-        t = vram_at(cx + ((w >> ((u & 3u) * 4u)) & 15u), cy);
-    } else if (depth == 1u) {
-        let w = vram_at(tpx + u / 2u, tpy + v);
-        t = vram_at(cx + ((w >> ((u & 1u) * 8u)) & 255u), cy);
-    } else {
-        t = vram_at(tpx + u, tpy + v);
+    var t = fetch(i.uv, i.tex, i.win, i.uvbox);
+    var c = rgb15(t);
+    // Lejos (más de un texel por píxel de la ventana), la media de los texels que cubre (hasta 4×4): la textura no parpadea al
+    // moverse. Si la mayoría son transparentes, transparente; la semitransparencia, la del texel del centro.
+    let k = vec2<i32>(clamp(ceil(fp - 0.01), vec2<f32>(1.0), vec2<f32>(4.0)));
+    if ((du.flags & FILTER_FAR) != 0u && k.x * k.y > 1) {
+        var acc = vec3<f32>(0.0);
+        var n = 0;
+        var any = 0u;
+        for (var y = 0; y < k.y; y++) {
+            for (var x = 0; x < k.x; x++) {
+                let o = ((vec2<f32>(f32(x), f32(y)) + 0.5) / vec2<f32>(k) - 0.5) * fp;
+                let s = fetch(i.uv + o, i.tex, i.win, i.uvbox);
+                if (s != 0u) {
+                    acc += rgb15(s);
+                    n++;
+                    any = s;
+                }
+            }
+        }
+        if (n * 2 < k.x * k.y) {
+            discard;
+        }
+        c = acc / f32(n);
+        if (t == 0u) {
+            t = any;
+        }
     }
     if (t == 0u) {
         discard;
@@ -114,7 +151,6 @@ fn fs_draw(i: VOut) -> @location(0) vec4<f32> {
     if ((pas == 1u && semi) || (pas == 2u && !semi)) {
         discard;
     }
-    var c = rgb15(t);
     if ((i.tex & RAW) == 0u) {
         c = min(c * i.color / 128.0, vec3<f32>(31.0));
     }
