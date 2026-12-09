@@ -151,6 +151,8 @@ struct Draw {
     prim: *mut u8,
     /// nearZ × 4: se parten los triángulos con algún vértice de SZ menor.
     near4: u32,
+    /// `faces_camera` para los que el NCLIP en píxeles enteros descarta por poco.
+    exact_cull: bool,
     screen_w: i32,
     screen_h: i32,
     /// Lo que se dibuja más allá de los bordes (extras.rs, el margen de vista).
@@ -169,6 +171,10 @@ struct Light {
     /// g_DynLightOn: el fotograma en que nace la explosión, que además quema los colores del escenario.
     burn: bool,
 }
+
+/// Hasta dónde (el doble del área en píxeles, del revés) se mira si el NCLIP descarta por el redondeo: el error de
+/// redondear cada vértice a medio píxel no da más que esto en los triángulos de la pantalla.
+const EXACT_CULL_RANGE: i32 = 512;
 
 /// Lo que deja CompTri_Project del triángulo en curso.
 struct Projected {
@@ -210,12 +216,12 @@ impl Draw {
     /// y casi sin profundidad (las tres SZ por debajo de 10 y otz < 16), más allá de la tabla (otz / 4 ≥ 0x200) o con los
     /// tres vértices fuera de la pantalla por un mismo lado. El asm miraba aquí el error del GTE leyendo LZCR en vez del
     /// FLAG, así que nunca descartaba por eso; aquí tampoco.
-    fn project(&self) -> Option<Projected> {
+    unsafe fn project(&self, idx: [usize; 3]) -> Option<Projected> {
         gte_cmd(NCLIP);
         let nclip = gte_mfc2(24) as i32;
         let sz = [gte_mfc2(17) as u16, gte_mfc2(18) as u16, gte_mfc2(19) as u16];
         let sxy = [gte_mfc2(12), gte_mfc2(13), gte_mfc2(14)];
-        if nclip <= 0 {
+        if nclip <= 0 && !(self.exact_cull && nclip > -EXACT_CULL_RANGE && self.faces_camera(idx)) {
             return None;
         }
         let max = *sz.iter().max().unwrap() as u32;
@@ -249,6 +255,26 @@ impl Draw {
             return None;
         }
         Some(Projected { sz, sxy, otz, near })
+    }
+
+    /// Si el triángulo mira a la cámara con sus vértices donde de verdad caen (sin redondear a píxeles). El NCLIP de
+    /// la consola mira las posiciones en píxeles enteros: los triángulos muy finos (un suelo visto casi de canto, lo
+    /// lejano) le salen sin área o del revés y no se dibujan; en la consola el hueco no llegaba a un píxel, pero con
+    /// más resolución y subpíxel quedaba una raya negra o del cielo entre sus vecinos. La cuenta es en enteros hasta
+    /// el espacio de la cámara (`Gte::camera`), así que da lo mismo en todas partes (cambia la memoria del juego: va
+    /// con el recorte cercano, que está en las grabaciones, y no en las de antes, `replay::exact_cull`).
+    unsafe fn faces_camera(&self, idx: [usize; 3]) -> bool {
+        let c = idx.map(|i| {
+            let v = *self.verts.add(i);
+            gte::with(|g| g.camera([v[0], v[1], v[2]])).0
+        });
+        if c.iter().any(|v| v[2] < 1.0) {
+            return false;
+        }
+        let h = gte::with(|g| g.read_ctrl(26) & 0xFFFF) as f64;
+        let p = c.map(|v| (v[0] * h / v[2], v[1] * h / v[2]));
+        let cross = (p[1].0 - p[0].0) * (p[2].1 - p[0].1) - (p[1].1 - p[0].1) * (p[2].0 - p[0].0);
+        cross > 0.05
     }
 
     /// Enlaza la primitiva `prim` en la entrada `otz / 4` de la tabla (la 0x1FD, si queda más allá: extras.rs).
@@ -524,6 +550,7 @@ unsafe fn draw_polys(d: &Data, prims: *mut u8, lim: *mut u8, mdl: *const u8, ot:
         ot,
         prim: prims,
         near4: *d.tsp_near_z << 2,
+        exact_cull: crate::extras::near_clip() && crate::replay::exact_cull(),
         screen_w: rd::<i32>(d.draw_ctx, CTX_VIEW_W) as u16 as i32,
         screen_h: rd::<i32>(d.draw_ctx, CTX_VIEW_H) as u16 as i32,
         margin: crate::extras::view_margin().unwrap_or((0, 0)),
@@ -568,7 +595,7 @@ unsafe fn draw_polys(d: &Data, prims: *mut u8, lim: *mut u8, mdl: *const u8, ot:
             // se parten los cercanos (era para que la textura no se torciera en la consola): un triángulo partido junto
             // a uno entero deja grietas en la arista que comparten.
             let too_near = (17..20).any(|r| gte_mfc2(r) * 2 <= h);
-            let pr = st.project();
+            let pr = st.project(idx);
             // Dónde caen de verdad sus tres vértices (las tres proyecciones de su RTPT), para el renderizador por GPU:
             // buscarlos por su SXY falla cuando otro vértice, a menudo lejano, cae en el mismo píxel.
             let ex3 = pr.as_ref().and_then(|p| exact_corners(p.sxy));

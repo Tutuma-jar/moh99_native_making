@@ -84,7 +84,10 @@ Más mejoras de imagen en las misiones (todas con su interruptor para dejarlo co
   (crates/moh/src/extras.rs).
 - Recorte cercano (`MOH_NEARCLIP=0` lo quita): los triángulos con un vértice detrás de la cámara se recortan en 3D en
   vez de desaparecer, así que al pegarse a un muro ya no se abre (comp.rs y `port_near_model_tri` en render.c para los
-  modelos rígidos; los soldados no).
+  modelos rígidos; los soldados no). Con él, los triángulos del escenario que el juego descarta por estar de espaldas
+  con sus vértices en píxeles enteros se miran también con su posición exacta: los muy finos (un camino visto casi de
+  canto, lo lejano en la niebla) salían del revés por el redondeo y dejaban una raya negra o del cielo entre sus
+  vecinos. Las grabaciones de antes (versión 5) se repiten sin esto.
 - Niebla por píxel (`MOH_FOG=0`; «Niebla y cielo como en la consola» en el lanzador): la misma curva del GTE, pero en
   cada píxel con su profundidad en vez de en cada vértice (fog.rs). Los vértices del escenario se buscan por la
   dirección de su primitiva, no por su píxel: lejos, muchos caían en el mismo píxel con el mismo color nublado y un

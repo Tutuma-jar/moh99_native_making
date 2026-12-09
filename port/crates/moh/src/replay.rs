@@ -29,7 +29,9 @@
 //! banderas (bit 0: mando 2 conectado; bit 1: modo ratón del jugador 1, mouse.rs; bit 2: el del jugador 2), lo que se
 //! ha movido el ratón (i32 x, i32 y; desde la versión 3, del jugador 1; desde la 4, también del 2, que en red, net.rs,
 //! tiene el suyo) y una huella u64 por región. Desde la versión 5, con el bit 3 de las banderas, detrás de las huellas
-//! van los 8 bytes de la configuración de la partida a dos que empieza en ese retrazado sin los menús (lobby.rs).
+//! van los 8 bytes de la configuración de la partida a dos que empieza en ese retrazado sin los menús (lobby.rs). La
+//! versión 6 no cambia el formato: las anteriores se repiten sin el descarte exacto de los triángulos finos
+//! (`exact_cull`).
 
 use std::io::{Read, Write};
 use std::ptr::addr_of_mut;
@@ -38,7 +40,7 @@ use std::sync::OnceLock;
 use crate::mouse::Mouse;
 
 const MAGIC: &[u8; 8] = b"MOHREP\0\0";
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 /// Variables de entorno que cambian lo que hace el juego y viajan con la grabación.
 pub const ENV: &[&str] = &[
     "MOH_DEBUG",
@@ -237,6 +239,7 @@ impl Recording {
             }
             frames.push((b, f, m, h));
         }
+        REPLAY_VERSION.store(v, std::sync::atomic::Ordering::Relaxed);
         Ok(Recording { exe, regions, env, card, frames, matches: (v >= 5).then_some(matches) })
     }
 }
@@ -280,6 +283,14 @@ fn state() -> &'static mut State {
 }
 
 static CARD: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+/// La versión de la grabación que se repite (la de ahora si no se repite ninguna).
+static REPLAY_VERSION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(VERSION);
+
+/// Si los triángulos que el NCLIP descarta por redondear a píxeles se miran con su posición exacta (game/comp.rs):
+/// cambia la memoria del juego, así que no en las grabaciones de antes (versión 5 o menos).
+pub fn exact_cull() -> bool {
+    REPLAY_VERSION.load(std::sync::atomic::Ordering::Relaxed) >= 6
+}
 
 /// La tarjeta con la que empieza el juego si no es la del archivo: la de la grabación que se está repitiendo o, en red, la
 /// del anfitrión (None si es la del archivo).
