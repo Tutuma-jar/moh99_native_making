@@ -47,7 +47,8 @@ profundidad para lo 3D del escenario (las entradas 2-0x1FD de la tabla de ordena
 vértices; el cielo, el arma y el marcador siguen yendo por el orden de la tabla): lo que el juego pinta después gana
 aunque esté hasta `MOH_DEPTH_SLACK` unidades de SZ (8 por defecto; media entrada) más lejos por cada entrada de
 diferencia, así que se respetan los polígonos que los diseñadores taparon a propósito por el orden (molduras, marcas,
-sangre) y solo se corrige lo que de verdad se cruza. Lo semitransparente lo mira pero no lo escribe. `MOH_DEPTH=0` lo
+sangre) y solo se corrige lo que de verdad se cruza. Lo semitransparente lo mira pero no lo escribe, y se pinta después de todo lo opaco del
+escenario (si no, algo opaco de detrás que la tabla ponía delante lo tapaba: el agua del desagüe del 1-3). `MOH_DEPTH=0` lo
 quita. Esa ventaja tiene un tope por vértice de `MOH_DEPTH_REACH` entradas (2 por defecto), para que una pared larga
 recortada junto a la cámara no tape lo que tiene delante; los triángulos casi a la misma profundidad en sus tres
 vértices (restos, sprites) pueden adelantarse hasta 12, como hace el juego para que queden encima de donde caen. Los

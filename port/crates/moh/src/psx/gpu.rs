@@ -128,6 +128,28 @@ static mut GPU: Gpu = Gpu {
     disp: Display { x: 0, y: 0, w: 320, h: 240, rgb24: false, enabled: false },
 };
 static mut DRAW_SYNC_CB: Option<unsafe extern "C" fn()> = None;
+
+/// Triángulos semitransparentes del escenario con profundidad que esperan a que acabe lo opaco (`flush_deferred`).
+struct Deferred {
+    m: crate::gfx::Mode,
+    mr: crate::gfx::Mode,
+    out: Vec<crate::gfx::Vert>,
+    out3: Vec<crate::interp::V3>,
+    entry: Option<u32>,
+    known: bool,
+    anchor: Option<(crate::interp::V3, f32, f32)>,
+}
+
+static mut DEFERRED: Vec<Deferred> = Vec::new();
+
+/// Pinta (y apunta para los intermedios) lo semitransparente guardado, en el orden de la tabla: al llegar a lo que va
+/// delante del escenario (el arma, el marcador) y al acabar la tabla.
+unsafe fn flush_deferred() {
+    for d in (*addr_of_mut!(DEFERRED)).drain(..) {
+        crate::interp::rec_tris(&d.mr, &d.out, &d.out3, d.entry, d.known, d.anchor);
+        crate::gfx::triangles(&d.m, &d.out);
+    }
+}
 static mut DEBUG_LEVEL: i32 = 0;
 
 /// Para los savestates (savestate.rs): el estado de la GPU (sin la VRAM, que va aparte).
@@ -631,8 +653,15 @@ impl Gpu {
                         out3.iter_mut().for_each(|v| *v = Default::default());
                         anchor = crate::gfx::sprite_center(&words).map(|p| (p.v3, p.x + self.ox as f32, p.y + self.oy as f32));
                     }
-                    crate::interp::rec_tris(&mr, &out, &out3, self.ot_entry, known, anchor);
-                    crate::gfx::triangles(&m, &out);
+                    // Lo semitransparente del escenario con profundidad, al final (después de todo lo opaco): no la
+                    // escribe, y algo opaco de detrás que la tabla pusiera delante lo tapaba (el agua del desagüe del
+                    // 1-3 con el suelo de debajo, un triángulo largo que llega hasta la cámara: se veía negra).
+                    if m.semi.is_some() && m.zbuf.is_some() {
+                        unsafe { (*addr_of_mut!(DEFERRED)).push(Deferred { m, mr, out, out3, entry: self.ot_entry, known, anchor }) };
+                    } else {
+                        crate::interp::rec_tris(&mr, &out, &out3, self.ot_entry, known, anchor);
+                        crate::gfx::triangles(&m, &out);
+                    }
                 }
             }
             0x40..=0x5F => {
@@ -1021,6 +1050,9 @@ pub unsafe extern "C" fn DrawOTag(ot: *const u32) {
             if (ot as usize - p as usize) % 4 == 0 && d < 0x400 {
                 g.hud = d % 0x200 == 0x1FF;
                 g.ot_entry = Some(0x1FF - (d % 0x200) as u32);
+                if g.ot_entry.is_some_and(|e| e < 2) {
+                    flush_deferred();
+                }
             }
         }
         let next = tag & OT_END;
@@ -1034,6 +1066,7 @@ pub unsafe extern "C" fn DrawOTag(ot: *const u32) {
             break;
         }
     }
+    flush_deferred();
     g.ot_entry = None;
     if rec {
         crate::interp::frame_end();
