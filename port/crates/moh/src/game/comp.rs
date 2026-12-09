@@ -176,6 +176,13 @@ struct Light {
 /// redondear cada vértice a medio píxel no da más que esto en los triángulos de la pantalla.
 const EXACT_CULL_RANGE: i32 = 512;
 
+/// Si el GTE no ha recortado el SXY a ±1024: si lo ha recortado, el triángulo en píxeles no se parece al de verdad
+/// (dibujarlo con él lo estira en franjas a lo ancho de la pantalla) y el NCLIP se queda con lo que dice.
+fn unclamped(p: u32) -> bool {
+    let ok = |v: i32| v > -1024 && v < 1023;
+    ok(s16_lo(p)) && ok(s16_hi(p))
+}
+
 /// Lo que deja CompTri_Project del triángulo en curso.
 struct Projected {
     sz: [u16; 3],
@@ -221,7 +228,13 @@ impl Draw {
         let nclip = gte_mfc2(24) as i32;
         let sz = [gte_mfc2(17) as u16, gte_mfc2(18) as u16, gte_mfc2(19) as u16];
         let sxy = [gte_mfc2(12), gte_mfc2(13), gte_mfc2(14)];
-        if nclip <= 0 && !(self.exact_cull && nclip > -EXACT_CULL_RANGE && self.faces_camera(idx)) {
+        let rescue = || {
+            self.exact_cull
+                && nclip > -EXACT_CULL_RANGE
+                && sxy.iter().all(|&p| unclamped(p))
+                && self.faces_camera(idx)
+        };
+        if nclip <= 0 && !rescue() {
             return None;
         }
         let max = *sz.iter().max().unwrap() as u32;
