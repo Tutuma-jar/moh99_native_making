@@ -551,7 +551,7 @@ impl Gpu {
                             for i in 0..n {
                                 hv[i].color = raw[i];
                             }
-                            m.fog = f;
+                            m.fog = if crate::fog::none() { None } else { f };
                         }
                     }
                     // La luz de los fogonazos (light.rs), en lo 3D de lo que se sabe la posición en el espacio de la cámara.

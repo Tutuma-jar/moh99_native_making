@@ -75,6 +75,8 @@ Más mejoras de imagen en las misiones (todas con su interruptor para dejarlo co
   modelos rígidos; los soldados no).
 - Niebla por píxel (`MOH_FOG=0`; «Niebla y cielo como en la consola» en el lanzador): la misma curva del GTE, pero en
   cada píxel con su profundidad en vez de en cada vértice (fog.rs).
+- Sin niebla (`MOH_NOFOG=1`; «Sin niebla» en el lanzador): lo que el juego nublaba va con su color limpio y se ve
+  hasta donde llega la distancia de dibujo (fog.rs; las partículas siguen con la suya).
 - Cielo sin escalones (`MOH_SKYSMOOTH=0`): el horizonte del degradado sigue a la mirada de forma continua (sky.c).
 - Luz de los fogonazos (`MOH_FLASHLIGHT=0`; «Sin luz de los disparos»): cada disparo ilumina un instante lo que tiene
   cerca, por píxel (light.rs, gfx.wgsl). Necesita los fotogramas intermedios, que saben dónde está cada vértice.

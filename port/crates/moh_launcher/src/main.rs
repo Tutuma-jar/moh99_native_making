@@ -59,6 +59,8 @@ struct Settings {
     tex_filter: u32,
     /// Niebla y cielo como en la consola (MOH_FOG=0, MOH_SKYSMOOTH=0).
     console_fog: bool,
+    /// Sin niebla: se ve hasta donde llega la distancia de dibujo (MOH_NOFOG=1).
+    no_fog: bool,
     /// Sin la luz de los fogonazos (MOH_FLASHLIGHT=0).
     no_flash_light: bool,
     scale: u32,
@@ -90,6 +92,7 @@ impl Default for Settings {
             draw_dist: 4,
             tex_filter: 1,
             console_fog: false,
+            no_fog: false,
             no_flash_light: false,
             scale: 0,
             soft: false,
@@ -139,6 +142,7 @@ impl Settings {
                 "distancia" => s.draw_dist = v.parse::<u32>().unwrap_or(4).clamp(1, 8),
                 "filtro" => s.tex_filter = v.parse::<u32>().unwrap_or(1).min(2),
                 "niebla_consola" => s.console_fog = b,
+                "sin_niebla" => s.no_fog = b,
                 "sin_luz_disparos" => s.no_flash_light = b,
                 // Antes "escala" (4 por defecto); ahora 0 es automática (con bordes suavizados).
                 "resolucion" => s.scale = v.parse().unwrap_or(0),
@@ -159,7 +163,7 @@ impl Settings {
         let b = |x: bool| if x { "1" } else { "0" };
         let text = format!(
             "modo={mode}\npuerto={}\nip={}\npuerto_otro={}\nretardo_red={}\nservidor={}\nservidor_dir={}\nsala={}\nnombre_sala={}\nsala_privada={}\nrollback={}\nraton={}\nsensibilidad={}\ninvertir={}\n\
-             panoramico={}\ntexturas_consola={}\nsin_intermedios={}\ndistancia={}\nfiltro={}\nniebla_consola={}\nsin_luz_disparos={}\nresolucion={}\nsoftware={}\ndisco={}\n",
+             panoramico={}\ntexturas_consola={}\nsin_intermedios={}\ndistancia={}\nfiltro={}\nniebla_consola={}\nsin_niebla={}\nsin_luz_disparos={}\nresolucion={}\nsoftware={}\ndisco={}\n",
             self.host_port,
             self.join_ip,
             self.join_port,
@@ -179,6 +183,7 @@ impl Settings {
             self.draw_dist,
             self.tex_filter,
             b(self.console_fog),
+            b(self.no_fog),
             b(self.no_flash_light),
             self.scale,
             b(self.soft),
@@ -378,6 +383,8 @@ impl App {
         cmd.env("MOH_TEXFILTER", s.tex_filter.to_string());
         if s.console_fog {
             cmd.env("MOH_FOG", "0");
+        } else if s.no_fog {
+            cmd.env("MOH_NOFOG", "1");
         }
         if s.no_flash_light {
             cmd.env("MOH_FLASHLIGHT", "0");
@@ -727,6 +734,9 @@ impl eframe::App for App {
                         }
                     });
                     ui.checkbox(&mut self.s.console_fog, "Niebla y cielo como en la consola");
+                    ui.add_enabled_ui(!self.s.console_fog, |ui| {
+                        ui.checkbox(&mut self.s.no_fog, "Sin niebla (se ve todo lo lejos que llega la distancia de dibujo)");
+                    });
                     ui.checkbox(&mut self.s.no_flash_light, "Sin luz de los disparos");
                     ui.horizontal(|ui| {
                         ui.add_enabled_ui(!self.s.soft, |ui| {

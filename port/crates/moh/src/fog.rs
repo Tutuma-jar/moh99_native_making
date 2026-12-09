@@ -29,6 +29,8 @@ struct State {
     cur: HashMap<(u32, u32), (u32, Curve)>,
     prev: HashMap<(u32, u32), (u32, Curve)>,
     on: bool,
+    /// Sin niebla (MOH_NOFOG=1): los vértices con niebla van con su color limpio y sin curva.
+    none: bool,
 }
 
 static mut ST: Option<Box<State>> = None;
@@ -41,12 +43,18 @@ fn st() -> &'static mut State {
 pub fn on_overlay(level: bool) {
     let s = st();
     s.on = level && crate::gfx::active() && std::env::var("MOH_FOG").map_or(true, |v| v != "0");
+    s.none = s.on && std::env::var("MOH_NOFOG").is_ok_and(|v| v != "0");
     s.cur.clear();
     s.prev.clear();
 }
 
 pub fn on() -> bool {
     st().on
+}
+
+/// Quitar la niebla en vez de pintarla por píxel.
+pub fn none() -> bool {
+    st().none
 }
 
 /// El vértice que cae en `sxy` se ha nublado de `inp` a `out` (0x00BBGGRR) con la curva `curve`.
