@@ -567,7 +567,7 @@ impl Gpu {
                     if known && crate::fog::on() {
                         let mut f = None;
                         let mut raw = [0u32; 4];
-                        let ok = (0..n).all(|i| match crate::fog::lookup(words[i], hv[i].color) {
+                        let ok = (0..n).all(|i| match crate::fog::lookup(addrs[i], words[i], hv[i].color) {
                             Some((c, cv)) if f.is_none_or(|x| x == cv) => {
                                 raw[i] = c;
                                 f = Some(cv);
@@ -623,7 +623,15 @@ impl Gpu {
                     if flat {
                         mr.zbuf = None;
                     }
-                    crate::interp::rec_tris(&mr, &out, &out3, self.ot_entry, known);
+                    // Un sprite montado alrededor de un punto proyectado (humo, polvo de los impactos): los intermedios lo
+                    // mueven entero con ese punto, sin lo 3D de sus esquinas (alguna caía a veces en el píxel de un
+                    // vértice del escenario, se iba con él y el sprite se estiraba al mover la cámara).
+                    let mut anchor = None;
+                    if !known && n == 4 && self.ot_entry.is_some_and(|e| (2..=0x1FD).contains(&e)) && crate::gfx::is_sprite(&words, &pos) {
+                        out3.iter_mut().for_each(|v| *v = Default::default());
+                        anchor = crate::gfx::sprite_center(&words).map(|p| (p.v3, p.x + self.ox as f32, p.y + self.oy as f32));
+                    }
+                    crate::interp::rec_tris(&mr, &out, &out3, self.ot_entry, known, anchor);
                     crate::gfx::triangles(&m, &out);
                 }
             }
@@ -718,8 +726,21 @@ impl Gpu {
                     // Los sprites usan la página de textura que haya puesta (E1).
                     let m = self.hw_mode(tex.map(|t| t.2), op & 2 != 0, op & 1 != 0);
                     let uv = tex.map_or((0, 0), |t| (t.0, t.1));
-                    crate::interp::rec_rect(&m, x, y, w, h, c[0] & 0xFF_FFFF, uv, self.ot_entry);
-                    crate::gfx::rect(&m, x, y, w, h, c[0] & 0xFF_FFFF, uv);
+                    // Las estrellas (puntos al fondo de la tabla que salen del GTE): en su posición de verdad, sin
+                    // redondear al píxel de la consola, y los intermedios las giran con el cielo.
+                    let mut at = None;
+                    if self.ot_entry.is_some_and(|e| e >= 0x1FE) {
+                        let mut p = [crate::gfx::VPos::default()];
+                        crate::gfx::polygon_pos(&[xy], &mut p);
+                        if p[0].v3.kind == crate::interp::SKY {
+                            at = Some((p[0].v3, p[0].x + self.ox as f32, p[0].y + self.oy as f32));
+                        }
+                    }
+                    crate::interp::rec_rect(&m, x, y, w, h, c[0] & 0xFF_FFFF, uv, self.ot_entry, at);
+                    match at {
+                        Some((_, ax, ay)) => crate::gfx::rect_f(&m, ax, ay, w as f32, h as f32, c[0] & 0xFF_FFFF, uv),
+                        None => crate::gfx::rect(&m, x, y, w, h, c[0] & 0xFF_FFFF, uv),
+                    }
                 }
             }
             0x80..=0x9F => {

@@ -59,7 +59,10 @@ de lo que se pinta en el escenario va con profundidad y cuánto sin ella.
 En las misiones de un jugador, entre dos fotogramas del juego (que va a 30 por segundo) se enseña uno intermedio: el
 motor vuelve a pintar el último con la cámara a medio camino del anterior, cada modelo vértice a vértice entre sus dos
 posiciones (los soldados también se mueven a 60), el arma con la cámara y lo 2D del mundo movido con ella; el marcador
-no cambia. Lo que se ve a medio giro y el juego no dibujó lo pone el escenario del fotograma anterior. Sale de lo que
+no cambia. Las estrellas giran con el cielo en cada imagen y en su posición sin redondear (antes se quedaban quietas
+una imagen de cada dos y saltaban: temblaban al girar), y los sprites del humo y del polvo de los impactos se mueven
+enteros con su punto central (antes una esquina podía irse con un vértice del escenario y el sprite se estiraba).
+Lo que se ve a medio giro y el juego no dibujó lo pone el escenario del fotograma anterior. Sale de lo que
 proyecta el GTE (de qué es cada vértice lo dice el C con `port_draw_tag`, src/level/port_draw.h) y no cambia nada del
 juego. `MOH_INTERP=0` lo quita («Movimiento a 30 imágenes por segundo» en el lanzador); `MOH_INTERP_LOG=1` apunta en
 el registro cada fotograma guardado y cada intermedio.
@@ -81,7 +84,9 @@ Más mejoras de imagen en las misiones (todas con su interruptor para dejarlo co
   vez de desaparecer, así que al pegarse a un muro ya no se abre (comp.rs y `port_near_model_tri` en render.c para los
   modelos rígidos; los soldados no).
 - Niebla por píxel (`MOH_FOG=0`; «Niebla y cielo como en la consola» en el lanzador): la misma curva del GTE, pero en
-  cada píxel con su profundidad en vez de en cada vértice (fog.rs).
+  cada píxel con su profundidad en vez de en cada vértice (fog.rs). Los vértices del escenario se buscan por la
+  dirección de su primitiva, no por su píxel: lejos, muchos caían en el mismo píxel con el mismo color nublado y un
+  polígono tomaba el color de otro (más claro, parpadeando junto al final de la niebla).
 - Cielo sin escalones (`MOH_SKYSMOOTH=0`): el horizonte del degradado sigue a la mirada de forma continua (sky.c).
 - Margen de vista (`MOH_VIEWMARGIN=1`, lo pone el lanzador; solo en LEVEL): el juego dibuja también lo que queda hasta
   128 píxeles a los lados y 60 arriba y abajo de la pantalla (el volumen de visión de la cámara, la mitad más ancho, en

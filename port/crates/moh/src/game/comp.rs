@@ -633,7 +633,7 @@ unsafe fn draw_polys(d: &Data, prims: *mut u8, lim: *mut u8, mdl: *const u8, ot:
                     *p.add(1 + k * 3) = col[k];
                     *p.add(2 + k * 3) = pr.sxy[k];
                     if let Some(f) = st.fog {
-                        crate::fog::note(pr.sxy[k], col[k], raw[k], f);
+                        crate::fog::note_at(p.add(2 + k * 3) as usize, pr.sxy[k], col[k], raw[k], f);
                     }
                 }
                 *p.add(3) = poly.uv0 as u32 | ((poly.clut_uv1 & 0xFFFF) << 16);

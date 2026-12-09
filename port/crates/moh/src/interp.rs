@@ -16,8 +16,12 @@
 //!   - cada objeto, vértice a vértice entre su posición en A y en B (emparejados por su orden dentro del objeto; si
 //!     el objeto no tiene los mismos vértices en los dos, se queda en B);
 //!   - el arma, igual pero en el espacio de la cámara (va con ella);
-//!   - estrellas y luna, solo con el giro de la cámara;
-//!   - lo 2D del mundo (chispas, humo, sprites), movido con la cámara a la profundidad de su entrada en la tabla;
+//!   - estrellas y luna, solo con el giro de la cámara (las estrellas son puntos 2D: su posición 3D sale de la de su
+//!     proyección, `rec_rect`);
+//!   - los sprites montados alrededor de un punto proyectado (humo, polvo de los impactos), enteros con ese punto, sin
+//!     deformarse (una esquina que caía por casualidad en el píxel de un vértice del escenario se iba con él y el
+//!     sprite se estiraba al mover la cámara);
+//!   - el resto de lo 2D del mundo (chispas), movido con la cámara a la profundidad de su entrada en la tabla;
 //!   - el marcador, la mira y el cielo de fondo, igual.
 //!
 //!   Antes de B se pinta el escenario de A: lo que se ve a medio giro y B no dibujó (el juego recorta lo que queda
@@ -78,8 +82,10 @@ struct Tag {
 #[derive(Clone, Copy)]
 enum Op {
     /// Triángulos: `start..start+n` de `Frame::verts` y `Frame::v3`. `persp`: con profundidad (si no, w = 1).
-    Tris { m: Mode, start: u32, n: u32, entry: Option<u32>, persp: bool },
-    Rect { m: Mode, x: i32, y: i32, w: i32, h: i32, color: u32, uv: (i32, i32), entry: Option<u32> },
+    /// `anchor`: un sprite montado alrededor de un punto proyectado: lo 3D de ese punto y dónde cayó en pantalla.
+    Tris { m: Mode, start: u32, n: u32, entry: Option<u32>, persp: bool, anchor: Option<(V3, f32, f32)> },
+    /// `at`: un punto del cielo (una estrella), con lo 3D de su esquina y dónde cae de verdad en pantalla.
+    Rect { m: Mode, x: i32, y: i32, w: i32, h: i32, color: u32, uv: (i32, i32), entry: Option<u32>, at: Option<(V3, f32, f32)> },
     Line { m: Mode, a: Vert, b: Vert, entry: Option<u32> },
     Fill { x: i32, y: i32, w: i32, h: i32, color: u32 },
 }
@@ -336,7 +342,7 @@ fn rec() -> Option<&'static mut Frame> {
     st().rec.as_mut()
 }
 
-pub fn rec_tris(m: &Mode, vs: &[Vert], v3: &[V3], entry: Option<u32>, persp: bool) {
+pub fn rec_tris(m: &Mode, vs: &[Vert], v3: &[V3], entry: Option<u32>, persp: bool, anchor: Option<(V3, f32, f32)>) {
     let s = st();
     let Some(f) = s.rec.as_mut() else { return };
     if vs.is_empty() {
@@ -345,7 +351,7 @@ pub fn rec_tris(m: &Mode, vs: &[Vert], v3: &[V3], entry: Option<u32>, persp: boo
     let start = f.verts.len() as u32;
     f.verts.extend_from_slice(vs);
     f.v3.extend_from_slice(v3);
-    f.ops.push(Op::Tris { m: *m, start, n: vs.len() as u32, entry, persp });
+    f.ops.push(Op::Tris { m: *m, start, n: vs.len() as u32, entry, persp, anchor });
     if s.log {
         if let Some(e) = entry.filter(|e| (2..=0x1FD).contains(e)) {
             for (t, t3) in vs.chunks(3).zip(v3.chunks(3)) {
@@ -374,9 +380,9 @@ pub fn rec_tris(m: &Mode, vs: &[Vert], v3: &[V3], entry: Option<u32>, persp: boo
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn rec_rect(m: &Mode, x: i32, y: i32, w: i32, h: i32, color: u32, uv: (i32, i32), entry: Option<u32>) {
+pub fn rec_rect(m: &Mode, x: i32, y: i32, w: i32, h: i32, color: u32, uv: (i32, i32), entry: Option<u32>, at: Option<(V3, f32, f32)>) {
     if let Some(f) = rec() {
-        f.ops.push(Op::Rect { m: *m, x, y, w, h, color, uv, entry });
+        f.ops.push(Op::Rect { m: *m, x, y, w, h, color, uv, entry, at });
     }
 }
 
@@ -699,6 +705,25 @@ impl Ctx<'_> {
         let (nx, ny) = self.project(c2, h2, b.of, (0, 0));
         (nx - (sx + b.of[0]), ny - (sy + b.of[1]))
     }
+
+    /// Cuánto se mueve en pantalla el punto 3D `v` de B, que cayó en (x, y). None si queda detrás de la cámara, o si
+    /// es un punto del escenario o de un objeto muy lejos de la profundidad de la entrada `entry` (un vértice cualquiera
+    /// que cayó en el mismo píxel, no el del sprite: los sprites van como mucho unas 50 entradas por delante).
+    fn moved(&self, v: &V3, x: f32, y: f32, entry: Option<u32>) -> Option<(f32, f32)> {
+        if v.kind != SKY {
+            let e = entry.filter(|e| (2..=0x1FD).contains(e))? as f32;
+            let z = e * self.b.zk;
+            if self.b.zk > 0.0 && (v.c[2] < z * 0.5 || v.c[2] > z * 2.0 + 1024.0) {
+                return None;
+            }
+        }
+        let (c, h) = self.place(v, false);
+        if c[2] < Z_NEAR {
+            return None;
+        }
+        let (nx, ny) = self.project(c, h, v.of, self.b.off);
+        Some((nx - x, ny - y))
+    }
 }
 
 /// Pinta el intermedio de `a` a `b` en el sitio de `a`.
@@ -740,13 +765,17 @@ fn draw(a: &Frame, b: &Frame, t: f32, to: (i32, i32)) {
             gap_fill(&cx);
         }
         match op {
-            Op::Tris { m, start, n, entry, persp } => {
+            Op::Tris { m, start, n, entry, persp, anchor } => {
                 let (s, n) = (*start as usize, *n as usize);
                 let (vs, v3) = (&b.verts[s..s + n], &b.v3[s..s + n]);
                 out.clear();
                 let any3d = v3.iter().any(|v| v.kind != NONE);
                 let world = entry.is_some_and(|e| (1..=0x1FD).contains(&e));
-                if (any3d || (*persp && entry.is_some_and(|e| (2..=0x1FD).contains(&e)))) && world {
+                // La luna (entrada 0x1FE), con el cielo.
+                let sky = entry.is_some_and(|e| e >= 0x1FE) && v3.iter().any(|v| v.kind == SKY);
+                if let Some((dx, dy)) = anchor.and_then(|(v, x, y)| cx.moved(&v, x, y, *entry)) {
+                    out.extend(vs.iter().map(|v| Vert { x: v.x + d.0 as f32 + dx, y: v.y + d.1 as f32 + dy, ..*v }));
+                } else if ((any3d || (*persp && entry.is_some_and(|e| (2..=0x1FD).contains(&e)))) && world) || sky {
                     for (tri, tri3) in vs.as_chunks::<3>().0.iter().zip(v3.as_chunks::<3>().0) {
                         let tri3 = complete(b, tri, tri3, *persp, cx.wide, &mut rebuilt);
                         let p = [0, 1, 2].map(|i| cx.place(&tri3[i], false));
@@ -773,7 +802,13 @@ fn draw(a: &Frame, b: &Frame, t: f32, to: (i32, i32)) {
                 }
                 crate::gfx::triangles(&mv(m), &out);
             }
-            Op::Rect { m, x, y, w, h, color, uv, entry } => {
+            Op::Rect { m, w, h, color, uv, entry, at: Some((v, ax, ay)), .. } => {
+                // Una estrella: en su sitio de verdad, sin redondear (si no, temblaba al girar).
+                let (dx, dy) = cx.moved(v, *ax, *ay, *entry).unwrap_or((0.0, 0.0));
+                let (x0, y0) = (*ax + d.0 as f32 + dx, *ay + d.1 as f32 + dy);
+                crate::gfx::rect_f(&mv(m), x0, y0, *w as f32, *h as f32, *color, *uv);
+            }
+            Op::Rect { m, x, y, w, h, color, uv, entry, at: None } => {
                 let (dx, dy) = cx.shift_2d(*x as f32 + *w as f32 / 2.0, *y as f32 + *h as f32 / 2.0, *entry);
                 let (x, y) = (x + d.0 + dx.round() as i32, y + d.1 + dy.round() as i32);
                 crate::gfx::rect(&mv(m), x, y, *w, *h, *color, *uv);

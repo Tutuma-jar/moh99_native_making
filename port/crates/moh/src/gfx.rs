@@ -256,6 +256,14 @@ pub fn rect(m: &Mode, x: i32, y: i32, w: i32, h: i32, color: u32, uv: (i32, i32)
     }
 }
 
+/// Un rectángulo en una posición de subpíxel (las estrellas: interp.rs y gpu.rs), como dos triángulos.
+pub fn rect_f(m: &Mode, x: f32, y: f32, w: f32, h: f32, color: u32, uv: (i32, i32)) {
+    let (u, v) = (uv.0 as f32, uv.1 as f32);
+    let p = |dx: f32, dy: f32| Vert { x: x + dx, y: y + dy, color, u: u + dx, v: v + dy, w: 1.0, c: [0.0; 3] };
+    let (a, b, c, d) = (p(0.0, 0.0), p(w, 0.0), p(0.0, h), p(w, h));
+    triangles(m, &[a, b, c, b, d, c]);
+}
+
 /// Una línea de un píxel de la consola de ancho.
 pub fn line(m: &Mode, a: Vert, b: Vert) {
     if let Some(d) = dll() {
@@ -685,6 +693,29 @@ pub fn sprite_subpixel(words: &[u32], out: &mut [VPos]) -> Option<(f32, f32)> {
         p.y += dy;
     }
     center
+}
+
+/// Un cuadrilátero montado en 2D alrededor de un punto (un sprite): alguna esquina no salió del GTE y las cuatro forman
+/// un paralelogramo exacto (esquinas reflejadas, o una caja alineada).
+pub fn is_sprite(words: &[u32; 4], pos: &[VPos; 4]) -> bool {
+    let p = words.map(|w| ((((w << 21) as i32) >> 21), (((w >> 16) << 21) as i32) >> 21));
+    pos.iter().any(|p| matches!(p.src, Src::Missing | Src::Mismatch)) && p[0].0 + p[3].0 == p[1].0 + p[2].0 && p[0].1 + p[3].1 == p[1].1 + p[2].1
+}
+
+/// El punto proyectado del centro de un sprite (`is_sprite`), si salió del GTE en este dibujo y es del escenario o de
+/// un objeto.
+pub fn sprite_center(words: &[u32; 4]) -> Option<VPos> {
+    let sx = |v: u32| ((v << 21) as i32) >> 21;
+    let (cx, cy) = words.iter().fold((0, 0), |a, &w| (a.0 + sx(w & 0xFFFF), a.1 + sx(w >> 16)));
+    if cx % 4 != 0 || cy % 4 != 0 {
+        return None;
+    }
+    let key = ((cx / 4) as u32 & 0xFFFF) | (((cy / 4) as u32) << 16);
+    let mut c = [Px { key: 0, gen: 0, seq: 0, x: 0.0, y: 0.0, w: 0.0, odd: false, h: 0.0, v3: Default::default() }; PX_CANDS];
+    let n = px_lookup(key, &mut c);
+    let e = c[..n].iter().filter(|e| !e.odd && e.w > 0.0).max_by_key(|e| e.seq)?;
+    let ok = crate::interp::current(&e.v3) && matches!(e.v3.kind, crate::interp::WORLD | crate::interp::OBJ);
+    ok.then(|| VPos { x: e.x, y: e.y, w: e.w, src: Src::Exact, v3: e.v3, ..Default::default() })
 }
 
 /// MOH_PERSP_STATS=1: lo que se pinta en el escenario (entradas 2-0x1FD), según cómo va con el búfer de profundidad:
