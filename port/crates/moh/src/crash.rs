@@ -25,6 +25,10 @@ const EXCEPTION_CONTINUE_SEARCH: i32 = 0;
 
 unsafe extern "system" fn handler(p: *const ExceptionPointers) -> i32 {
     let r = &*(*p).record;
+    #[cfg(target_arch = "x86")]
+    if let Some(v) = low::handle(r, (*p).context as *mut u8) {
+        return v;
+    }
     let what = match r.code {
         0xC000_0005 => "acceso a memoria no válido",
         0xC000_001D => "instrucción no válida",
@@ -203,4 +207,97 @@ fn start_watchdog() {
             }
         }
     });
+}
+
+/// La memoria baja de la PS1. El juego original a veces usa como objeto algo que no lo es (NULL, o un número pequeño
+/// como 4) y lee o escribe unos bytes más allá: en la consola eso cae en los primeros 64 KB de la RAM, que existen, y
+/// no pasa nada; en Windows esas direcciones no se pueden tocar y era una caída. Cuando el código del juego (moh.exe,
+/// no el motor) toca una dirección por debajo de 0x10000 a través de un registro, ese registro apunta un momento a
+/// `RAM`, una copia de esa memoria, se ejecuta la instrucción paso a paso y se deja como estaba (salvo que la propia
+/// instrucción lo haya cambiado). Cada sitio se anota una vez en el registro.
+#[cfg(target_arch = "x86")]
+mod low {
+    use super::ExceptionRecord;
+    use iced_x86::{Decoder, DecoderOptions, OpKind, Register};
+    use std::cell::Cell;
+
+    const LIMIT: usize = 0x10000;
+    const EXCEPTION_CONTINUE_EXECUTION: i32 = -1;
+    const SINGLE_STEP: u32 = 0x8000_0004;
+    const TRAP: u32 = 0x100;
+
+    #[repr(C, align(16))]
+    struct Ram([u8; LIMIT + 0x100]);
+    static mut RAM: Ram = Ram([0; LIMIT + 0x100]);
+
+    thread_local! {
+        /// El registro desviado (desplazamiento en el CONTEXT), su valor antes y el que se le puso.
+        static PENDING: Cell<Option<(usize, u32, u32)>> = const { Cell::new(None) };
+    }
+    static SEEN: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+
+    fn slot(r: Register) -> Option<usize> {
+        Some(match r {
+            Register::EAX => 0xB0,
+            Register::ECX => 0xAC,
+            Register::EDX => 0xA8,
+            Register::EBX => 0xA4,
+            Register::ESI => 0xA0,
+            Register::EDI => 0x9C,
+            Register::EBP => 0xB4,
+            _ => return None,
+        })
+    }
+
+    pub unsafe fn handle(r: &ExceptionRecord, ctx: *mut u8) -> Option<i32> {
+        let reg = |off: usize| ctx.add(off) as *mut u32;
+        let eflags = reg(0xC0);
+        if r.code == SINGLE_STEP {
+            let (off, before, set) = PENDING.with(|p| p.take())?;
+            if *reg(off) == set {
+                *reg(off) = before;
+            }
+            *eflags &= !TRAP;
+            return Some(EXCEPTION_CONTINUE_EXECUTION);
+        }
+        if r.code != 0xC000_0005 || r.nparams < 2 || r.info[1] >= LIMIT || r.info[0] > 1 {
+            return None;
+        }
+        let eip = *reg(0xB8) as usize;
+        if !super::text_ranges()[0].contains(&eip) || PENDING.with(|p| p.get()).is_some() {
+            return None;
+        }
+        let code = std::slice::from_raw_parts(eip as *const u8, 15);
+        let ins = Decoder::with_ip(32, code, eip as u64, DecoderOptions::NONE).decode();
+        if ins.is_invalid()
+            || ins.has_rep_prefix()
+            || ins.has_repne_prefix()
+            || !(0..ins.op_count()).any(|i| ins.op_kind(i) == OpKind::Memory)
+        {
+            return None;
+        }
+        // El registro que lleva la dirección pequeña: la base, o el índice (con su escala) si no hay base.
+        let base = std::ptr::addr_of!(RAM) as u32;
+        let (off, delta) = match (slot(ins.memory_base()), slot(ins.memory_index())) {
+            (Some(o), _) => (o, base),
+            (None, Some(o)) => (o, base / ins.memory_index_scale()),
+            _ => return None,
+        };
+        let before = *reg(off);
+        let set = before.wrapping_add(delta);
+        *reg(off) = set;
+        *eflags |= TRAP;
+        PENDING.with(|p| p.set(Some((off, before, set))));
+        if let Ok(mut seen) = SEEN.lock() {
+            if !seen.contains(&eip) {
+                seen.push(eip);
+                let op = if r.info[0] == 1 { "escribiendo" } else { "leyendo" };
+                crate::log!(
+                    "MEMORIA BAJA: el juego en {eip:#x} {op} {:#x}, como en la PS1 (llvm-symbolizer --obj=moh.exe {eip:#x})",
+                    r.info[1]
+                );
+            }
+        }
+        Some(EXCEPTION_CONTINUE_EXECUTION)
+    }
 }

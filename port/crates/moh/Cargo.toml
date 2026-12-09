@@ -20,3 +20,7 @@ moh_relay = { path = "../moh_relay" }
 [build-dependencies]
 cc = "1"
 serde_json = "1"
+
+# crash.rs: para que un acceso del juego a la memoria baja de la PS1 siga como en la consola.
+[target.'cfg(all(windows, target_arch = "x86"))'.dependencies]
+iced-x86 = { version = "1", default-features = false, features = ["decoder", "std"] }
