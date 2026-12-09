@@ -1643,6 +1643,13 @@ AnimOp *AnimCmd_RequestTo(Obj *obj, AnimOp *op, s32 mask) {
     Obj *other;
 
     other = (Obj *) Anim_EvalArg(1, mask, op->arg[0], obj);
+#ifdef PORT
+    /* Puerto nativo: a veces la variable no tiene un objeto sino un número pequeño (4, en la misión 4); la consola
+       escribía en la memoria baja sin que se notara, aquí el juego se caía. */
+    if ((u32) other < 0x10000) {
+        other = NULL;
+    }
+#endif
     if (other != 0) {
         other->request = (other->request | Anim_EvalArg(2, mask, op->arg[1], obj));
     }
@@ -1654,6 +1661,13 @@ AnimOp *AnimCmd_StateTo(Obj *obj, AnimOp *op, s32 mask) {
     Obj *other;
 
     other = (Obj *) Anim_EvalArg(1, mask, op->arg[0], obj);
+#ifdef PORT
+    /* Puerto nativo: a veces la variable no tiene un objeto sino un número pequeño (4, en la misión 4); la consola
+       escribía en la memoria baja sin que se notara, aquí el juego se caía. */
+    if ((u32) other < 0x10000) {
+        other = NULL;
+    }
+#endif
     if (other != 0) {
         other->state = (other->state | Anim_EvalArg(2, mask, op->arg[1], obj));
     }
