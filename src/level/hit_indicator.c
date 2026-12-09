@@ -146,6 +146,10 @@ void HitIndicator_SetQuad(Obj *obj, s32 buf) {
     poly[13] = sxy0.vy - dy2;
     poly[17] = sxy0.vy - dy1;
     gte_SetGeomScreen(g_DrawCtx.projDist);
+#ifdef PORT
+    /* En panorámico el GTE ya estrechó la aguja y la tarjeta estrecha otra vez el HUD: que lo deshaga (gfx.rs). */
+    port_gfx_gte_hud(g_HitQuad, sizeof(POLY_FT4) * 2);
+#endif
 }
 
 /* Una flecha de impacto encendida: cuenta atrás (40 al empezar), opaca y semitransparente en los últimos 25 pasos; no

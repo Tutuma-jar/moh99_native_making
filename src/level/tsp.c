@@ -29,6 +29,13 @@ extern s32 g_TspUnused2;
         } \
     }
 
+#ifdef PORT
+/* Margen de vista (extras.rs): los bordes izquierdo y de arriba, en CullView.pad (Compartment_CullTree). */
+#define CULL_MIN(cv, i) ((cv)->pad[i])
+#else
+#define CULL_MIN(cv, i) 0
+#endif
+
 /* Si la caja del nodo toca el volumen de visión. */
 static __inline__ s32 inl_NodeInView(CullView *cv, TspNode *node) {
     SVECTOR v;
@@ -64,7 +71,7 @@ static __inline__ s32 inl_NodeInView(CullView *cv, TspNode *node) {
                 gte_rtps();
                 PICK_CORNER(v, cv->normal[4]);
                 gte_stsxy(sxy);
-                if (sxy[0] >= 0) {
+                if (sxy[0] >= CULL_MIN(cv, 0)) {
                     gte_ldv0(&v);
                     gte_rtps();
                     PICK_CORNER(v, cv->normal[3]);
@@ -73,7 +80,7 @@ static __inline__ s32 inl_NodeInView(CullView *cv, TspNode *node) {
                         gte_ldv0(&v);
                         gte_rtps();
                         gte_stsxy(sxy);
-                        if (sxy[1] >= 0) {
+                        if (sxy[1] >= CULL_MIN(cv, 1)) {
                             r = 1;
                         }
                     }
@@ -163,6 +170,11 @@ void Compartment_CullTree(TspNode *root) {
 #ifdef PORT
     /* Más lejos que la consola, solo para lo que se dibuja (port/crates/moh/src/extras.rs). */
     cv.farDist = port_world_far(cv.farDist);
+    /* Y, con el margen de vista, más allá de los bordes de la pantalla. */
+    cv.pad[0] = -port_view_margin(0);
+    cv.pad[1] = -port_view_margin(1);
+    cv.maxX += port_view_margin(0);
+    cv.maxY += port_view_margin(1);
 #endif
     MATCH_NOP(); /* macro vacía del original (BC2): barrera para sched1, que si no adelanta la carga de la cámara */
     vis = g_VisDisabled;

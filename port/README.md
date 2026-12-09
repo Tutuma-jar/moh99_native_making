@@ -53,7 +53,8 @@ recortada junto a la cámara no tape lo que tiene delante; los triángulos casi 
 vértices (restos, sprites) pueden adelantarse hasta 12, como hace el juego para que queden encima de donde caen. Los
 sprites montados alrededor de un punto (humo, fogonazos, chispas, sangre) van con la profundidad de ese punto menos su
 radio, y las líneas del escenario (trazadoras) con la de sus extremos. Lo de la entrada 0 (el marcador) no toma nunca
-la posición de un vértice 3D que caiga en el mismo píxel. Con `MOH_PERSP_STATS=1` el registro cuenta además cuánto
+la posición de un vértice 3D que caiga en el mismo píxel. La aguja de la brújula, que el juego proyecta con el GTE (y en panorámico ya sale
+estrechada), no se estrecha otra vez con el resto del marcador. Con `MOH_PERSP_STATS=1` el registro cuenta además cuánto
 de lo que se pinta en el escenario va con profundidad y cuánto sin ella.
 En las misiones de un jugador, entre dos fotogramas del juego (que va a 30 por segundo) se enseña uno intermedio: el
 motor vuelve a pintar el último con la cámara a medio camino del anterior, cada modelo vértice a vértice entre sus dos
@@ -82,6 +83,10 @@ Más mejoras de imagen en las misiones (todas con su interruptor para dejarlo co
 - Niebla por píxel (`MOH_FOG=0`; «Niebla y cielo como en la consola» en el lanzador): la misma curva del GTE, pero en
   cada píxel con su profundidad en vez de en cada vértice (fog.rs).
 - Cielo sin escalones (`MOH_SKYSMOOTH=0`): el horizonte del degradado sigue a la mirada de forma continua (sky.c).
+- Margen de vista (`MOH_VIEWMARGIN=1`, lo pone el lanzador; solo en LEVEL): el juego dibuja también lo que queda hasta
+  128 píxeles a los lados y 60 arriba y abajo de la pantalla (el volumen de visión de la cámara, la mitad más ancho, en
+  camera.c; el árbol de los compartimentos en tsp.c; el descarte de triángulos en comp.rs), para que la mira inmediata
+  no enseñe huecos negros al girar deprisa. Cambia qué objetos se ven, así que viaja con las grabaciones y la red.
 - Luz de los fogonazos (`MOH_FLASHLIGHT=0`; «Sin luz de los disparos»): cada disparo ilumina un instante lo que tiene
   cerca, por píxel (light.rs, gfx.wgsl). Necesita los fotogramas intermedios, que saben dónde está cada vértice.
 - Texturas de cerca (`MOH_TEXFILTER`: 0 pixeladas, como en la consola; 1 nítidas, con el borde entre texels
@@ -123,7 +128,8 @@ grabaciones guardan el ratón.
 La mira es inmediata: el juego lee el ratón a 30 fotogramas por segundo y lo que pinta llega a la pantalla unos 3
 fotogramas después, pero cada imagen (también las intermedias de 60 fps) se pinta ya girada con todo lo que se ha movido
 el ratón y el juego aún no ha enseñado. Solo cambia la imagen: el juego, las grabaciones y la red siguen igual. En las
-misiones de un jugador (LEVEL); `MOH_MOUSE_AHEAD=0` lo quita.
+misiones de un jugador (LEVEL); `MOH_MOUSE_AHEAD=0` lo quita. Con el margen de vista (arriba), el giro adelantado no
+pasa de lo que ese margen cubre. Subido a un arma fija, el ratón la gira y sube o baja su mirada (prop.c).
 
 Teclas (sin el modo ratón): flechas (cruceta), Intro (Start), Retroceso (Select), Z (✕), X (○), A (□), S (△), Q/W (L1/R1), 1/2 (L2/R2).
 El segundo jugador (pantalla partida): I/J/K/L (cruceta), Y (Start), T (Select), N (✕), M (○), H (□), U (△), 7/8

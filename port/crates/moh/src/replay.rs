@@ -52,6 +52,7 @@ pub const ENV: &[&str] = &[
     "MOH_DRAWDIST",
     "MOH_NEARCLIP",
     "MOH_SKYSMOOTH",
+    "MOH_VIEWMARGIN",
 ];
 
 extern "C" {

@@ -485,6 +485,12 @@ impl Gpu {
                         let sx = |v: u32| (((v << 21) as i32) >> 21) as f32;
                         *p = crate::gfx::VPos { x: sx(w & 0xFFFF), y: sx(w >> 16), w: f32::NAN, ..Default::default() };
                     }
+                    // La aguja de la brújula: su X ya viene estrechada por el GTE en panorámico y la tarjeta la estrecharía
+                    // otra vez con el resto del HUD (quedaba más estrecha que el anillo): se ensancha alrededor de su centro.
+                    if crate::gfx::wide() && crate::gfx::gte_hud(self.pkt) {
+                        let cx = pos[..n].iter().map(|p| p.x).sum::<f32>() / n as f32;
+                        pos[..n].iter_mut().for_each(|p| p.x = cx + (p.x - cx) * 4.0 / 3.0);
+                    }
                 } else {
                     crate::gfx::polygon_pos(&words[..n], &mut pos[..n]);
                     // Los vértices que el C guardó desde el GTE (port_gte_stsxy) dicen dónde caen de verdad.
@@ -1414,8 +1420,15 @@ fn near_clip(
             c: std::array::from_fn(|i| lerp(a.0.c[i], b.0.c[i], k)),
         };
         // Lo 3D (fotogramas intermedios): el del vértice de dentro, con la posición interpolada.
-        let mut v3 = if inside(a) { a.1.v3 } else { b.1.v3 };
-        v3.c = std::array::from_fn(|i| lerp(a.1.v3.c[i], b.1.v3.c[i], k));
+        // En A, entre los mismos dos vértices (si son del mismo objeto; si no, sin emparejar).
+        let (va, vb) = (a.1.v3, b.1.v3);
+        let mut v3 = if inside(a) { va } else { vb };
+        v3.c = std::array::from_fn(|i| lerp(va.c[i], vb.c[i], k));
+        if va.frame == vb.frame && va.tag == vb.tag && va.kind == vb.kind {
+            (v3.ord, v3.ord2, v3.k) = (va.ord, vb.ord, k);
+        } else {
+            (v3.ord, v3.ord2) = (u32::MAX, u32::MAX);
+        }
         (v, v3)
     };
     let mut poly: Vec<(crate::gfx::Vert, crate::interp::V3)> = Vec::with_capacity(4);

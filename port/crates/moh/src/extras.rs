@@ -12,6 +12,13 @@
 //!   píxeles: al pegarse a un muro, se abría. Ahora comp.rs los recorta en 3D contra un plano cercano y la GPU por
 //!   tarjeta dibuja los grandes cuando sabe dónde caen de verdad sus vértices (psx/gpu.rs).
 //!
+//! - **Margen de vista** (MOH_VIEWMARGIN=1, lo pone el lanzador; solo en LEVEL). La mira inmediata (interp.rs) gira
+//!   la imagen con lo que el ratón se ha movido y el juego aún no ha visto, y al lado de la pantalla salía lo que el
+//!   juego no había dibujado: un hueco negro. Ahora el juego dibuja un poco más allá de los bordes: el volumen de visión
+//!   de la cámara es la mitad más ancho (camera.c, también para qué objetos se ven), el árbol de los compartimentos
+//!   (tsp.c) y el descarte de los triángulos fuera de la pantalla (comp.rs) miran `MARGIN` píxeles más allá, y el giro
+//!   adelantado no pasa de lo que cubre ese margen.
+//!
 //! - **Cielo sin escalones** (MOH_SKYSMOOTH=0 lo quita). El degradado del cielo son 8 bandas fijas en pantalla y el
 //!   horizonte saltaba de una a otra según la inclinación de la mirada; ahora se mueve de forma continua (sky.c).
 //!
@@ -22,6 +29,10 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 static NEAR_CLIP: AtomicBool = AtomicBool::new(false);
 static SKY_SMOOTH: AtomicBool = AtomicBool::new(false);
+static VIEW_MARGIN: AtomicBool = AtomicBool::new(false);
+
+/// Píxeles que se dibujan más allá de cada lado de la pantalla con el margen de vista (x, y).
+pub const MARGIN: (i32, i32) = (128, 60);
 
 /// Veces la distancia de visión hasta la que se dibuja el escenario (1: como en la consola).
 static DRAW_DIST: AtomicI32 = AtomicI32::new(1);
@@ -37,6 +48,19 @@ pub fn on_overlay(file: &str) {
     DRAW_DIST.store(d, Ordering::Relaxed);
     NEAR_CLIP.store(level && std::env::var("MOH_NEARCLIP").map_or(true, |v| v != "0"), Ordering::Relaxed);
     SKY_SMOOTH.store(level && std::env::var("MOH_SKYSMOOTH").map_or(true, |v| v != "0"), Ordering::Relaxed);
+    let margin = file == "LEVEL.BIN" && std::env::var("MOH_VIEWMARGIN").is_ok_and(|v| v == "1");
+    VIEW_MARGIN.store(margin, Ordering::Relaxed);
+}
+
+/// El margen de vista (x, y) en píxeles, o None si no está puesto.
+pub fn view_margin() -> Option<(i32, i32)> {
+    VIEW_MARGIN.load(Ordering::Relaxed).then_some(MARGIN)
+}
+
+/// Para camera.c y tsp.c: los píxeles de margen de vista en X (`axis` 0) o en Y (1); 0 sin él.
+#[no_mangle]
+pub extern "C" fn port_view_margin(axis: i32) -> i32 {
+    view_margin().map_or(0, |m| if axis == 0 { m.0 } else { m.1 })
 }
 
 /// Recortar contra el plano cercano lo que la consola descartaba.

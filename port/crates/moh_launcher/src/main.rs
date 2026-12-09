@@ -371,6 +371,8 @@ impl App {
         // La distancia y el cielo cambian lo que dibuja el juego: en red, los del anfitrión.
         if s.mode != Mode::Join {
             cmd.env("MOH_DRAWDIST", s.draw_dist.to_string());
+            // Lo que se dibuja más allá de los bordes, para la mira inmediata del ratón (extras.rs).
+            cmd.env("MOH_VIEWMARGIN", "1");
             if s.console_fog {
                 cmd.env("MOH_SKYSMOOTH", "0");
             }

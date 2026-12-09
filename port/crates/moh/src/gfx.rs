@@ -604,6 +604,21 @@ pub extern "C" fn port_gfx_plain(p: *const u8, bytes: u32) {
     *PLAIN.lock().unwrap() = (p as usize, p as usize + bytes as usize);
 }
 
+static GTE_HUD: std::sync::Mutex<(usize, usize)> = std::sync::Mutex::new((0, 0));
+
+/// Para el C: las primitivas de `p` son del HUD (que la tarjeta estrecha en panorámico) pero con la X proyectada por el
+/// GTE, que ya la estrecha (la aguja de la brújula, hit_indicator.c).
+#[no_mangle]
+pub extern "C" fn port_gfx_gte_hud(p: *const u8, bytes: u32) {
+    *GTE_HUD.lock().unwrap() = (p as usize, p as usize + bytes as usize);
+}
+
+/// ¿Está la orden en `addr` entre las del HUD proyectadas por el GTE?
+pub fn gte_hud(addr: usize) -> bool {
+    let (a, b) = *GTE_HUD.lock().unwrap();
+    addr >= a && addr < b
+}
+
 /// ¿Está la orden en `addr` entre las primitivas 2D en píxeles fijos?
 pub fn plain(addr: usize) -> bool {
     let (a, b) = *PLAIN.lock().unwrap();

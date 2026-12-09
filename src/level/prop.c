@@ -8,6 +8,11 @@ extern u8 g_FixedGunInstances;
 extern u8 g_AnimPropInstances;
 extern u8 g_SolidPropInstances;
 extern u8 g_BoxPropInstances;
+#ifdef PORT
+/* La vista con el ratón (src/level/port_mouse.h, port/crates/moh/src/mouse.rs): también mueve el arma fija. */
+s32 port_mouse_look(s32 pad, s32 *dx, s32 *dy);
+void port_mouse_seen(s32 div, s32 pitch);
+#endif
 
 /* Esfera aproximada de una caja a partir de sus dos esquinas: centro en el medio y radio, la mitad del lado mayor más
    15 (en una caja casi cúbica no cubre las esquinas). */
@@ -309,6 +314,32 @@ void FixedGun_Update(Obj *obj) {
         } else {
             obj->rot.y += obj->spin.y >> 4;
         }
+#ifdef PORT
+        /* Con el modo ratón, el ratón gira el arma como gira la vista a pie (el rumbo, antes del límite) y sube o baja
+           la mirada de la cámara lo que corresponde a ese ángulo a su distancia. */
+        {
+            s32 mdx, mdy;
+
+            if (port_mouse_look(pad, &mdx, &mdy)) {
+                s32 lx = ctl->lookGoal.x >> 16;
+                s32 lz = ctl->lookGoal.z >> 16;
+                s32 dist = SquareRoot0(lx * lx + lz * lz);
+                s32 lo = (base - 0x3C) << 16;
+                s32 hi = (base + 0x6E) << 16;
+
+                obj->rot.y += mdx;
+                /* 2π/4096 por unidad de ángulo: 1608 / 2^20. */
+                ctl->lookGoal.y += (s32) (((long long) mdy * dist * 1608) >> 20);
+                if (hi < ctl->lookGoal.y) {
+                    ctl->lookGoal.y = hi;
+                }
+                if (ctl->lookGoal.y < lo) {
+                    ctl->lookGoal.y = lo;
+                }
+                port_mouse_seen(1, obj->rot.x);
+            }
+        }
+#endif
         angle = obj->entity->def->rot.vy << 16;
         WRAP_ANGLE(angle);
         home = angle;

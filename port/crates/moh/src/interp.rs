@@ -48,6 +48,10 @@ pub struct V3 {
     pub tag: u16,
     /// Orden dentro de su etiqueta.
     pub ord: u32,
+    /// Un vértice nuevo del recorte cercano (gpu.rs), entre `ord` y `ord2` de su etiqueta a `k` del primero: en A
+    /// se busca en el mismo punto entre los dos (sin esto tomaba la posición de `ord` y el arma fija se encogía).
+    pub ord2: u32,
+    pub k: f32,
     /// Posición en el espacio de la cámara (unidades del mundo).
     pub c: [f32; 3],
     /// Distancia de proyección (H) y centro (OFX, OFY) con que se proyectó.
@@ -241,7 +245,7 @@ pub fn note_vertex(c: [f64; 3], h: f64, ofx: f64, ofy: f64) -> V3 {
     t.count += 1;
     let c = c.map(|v| v as f32);
     s.pos.push(c);
-    V3 { frame: s.building, kind: t.kind, tag, ord, c, h: h as f32, of: [ofx as f32, ofy as f32] }
+    V3 { frame: s.building, kind: t.kind, tag, ord, ord2: ord, k: 0.0, c, h: h as f32, of: [ofx as f32, ofy as f32] }
 }
 
 /// Lo 3D de un vértice vale para el fotograma que se está pintando.
@@ -605,6 +609,21 @@ fn turn(b: &Cam, at: &Cam, yaw: f32, pitch: f32) -> Cam {
     Cam { r, t: mul(&r, eye).map(|v| -v), h: at.h }
 }
 
+/// El giro adelantado, sin pasar de lo que el juego ha dibujado más allá de los bordes (el margen de vista,
+/// extras.rs): el ángulo entre el borde de la pantalla y el del margen, con la H de `cam`. Sin el margen, entero.
+fn ahead_limit(cam: &Cam, yaw: f32, pitch: f32) -> (f32, f32) {
+    let Some((mx, my)) = crate::extras::view_margin() else {
+        return (yaw, pitch);
+    };
+    let h = cam.h.max(1.0);
+    // En panorámico el GTE estrecha la X a 3/4: el borde de la pantalla está más lejos en ángulo.
+    let sx = if crate::gfx::wide() { 0.75 } else { 1.0 };
+    let edge = |half: f32, m: f32, s: f32| ((half + m) / (h * s)).atan() - (half / (h * s)).atan();
+    let unit = 4096.0 * 65536.0 / std::f32::consts::TAU;
+    let (ly, lp) = (edge(256.0, mx as f32, sx) * unit, edge(120.0, my as f32, 1.0) * unit);
+    (yaw.clamp(-ly, ly), pitch.clamp(-lp, lp))
+}
+
 const YAW_SIGN: f32 = -1.0;
 const PITCH_SIGN: f32 = -1.0;
 
@@ -639,8 +658,11 @@ impl Ctx<'_> {
             SKY => (mul(&self.rot_b, v.c), v.h * hk),
             OBJ | VIEW if !from_a => {
                 let tb = &self.b.tags[v.tag as usize];
-                let other = self.a_tags.get(&tb.id).map(|&i| &self.a.tags[i]).filter(|ta| ta.count == tb.count && v.ord < ta.count);
-                let ca = other.map(|ta| self.a.pos[(ta.start + v.ord) as usize]);
+                let other = self.a_tags.get(&tb.id).map(|&i| &self.a.tags[i]).filter(|ta| ta.count == tb.count && v.ord < ta.count && v.ord2 < ta.count);
+                let ca = other.map(|ta| {
+                    let p = self.a.pos[(ta.start + v.ord) as usize];
+                    if v.k == 0.0 { p } else { lerp3(p, self.a.pos[(ta.start + v.ord2) as usize], v.k) }
+                });
                 if v.kind == VIEW {
                     (ca.map_or(v.c, |ca| lerp3(ca, v.c, self.t)), v.h)
                 } else {
@@ -687,6 +709,7 @@ fn draw(a: &Frame, b: &Frame, t: f32, to: (i32, i32)) {
     // La mira inmediata: con el modo ratón, el giro es siempre el de B (el último que ha hecho el juego) más lo que el
     // ratón se ha movido desde entonces, sin quedarse a medio camino entre A y B; la posición sí va a medio camino.
     if let Some((yaw, pitch)) = crate::mouse::ahead(b.used) {
+        let (yaw, pitch) = ahead_limit(&b.cam, yaw, pitch);
         cam = turn(&b.cam, &cam, yaw, pitch);
     }
     let rot_b = matmul(&cam.r, &rb_inv);
@@ -792,7 +815,7 @@ fn complete(b: &Frame, tri: &[Vert; 3], v3: &[V3; 3], persp: bool, wide: bool, r
         let kx = if wide { 0.75 } else { 1.0 };
         let (px, py) = (tri[i].x - b.off.0 as f32 - of[0], tri[i].y - b.off.1 as f32 - of[1]);
         let c = [px * z / (h * kx), py * z / h, z];
-        let v = V3 { frame: b.id, kind, tag, ord: u32::MAX, c, h, of };
+        let v = V3 { frame: b.id, kind, tag, ord: u32::MAX, ord2: u32::MAX, k: 0.0, c, h, of };
         rebuilt.insert(key, v);
         v
     })

@@ -153,6 +153,8 @@ struct Draw {
     near4: u32,
     screen_w: i32,
     screen_h: i32,
+    /// Lo que se dibuja más allá de los bordes (extras.rs, el margen de vista).
+    margin: (i32, i32),
     light: Option<Light>,
     /// La curva de la niebla del escenario, para la niebla por píxel (fog.rs): (SZ − fogDist) / 2048.
     fog: Option<crate::fog::Curve>,
@@ -237,8 +239,9 @@ impl Draw {
         // Fuera de la pantalla: 1 y 2, a la izquierda o a la derecha; 4 y 8, por arriba o por abajo.
         let out = |p: u32| {
             let (x, y) = (s16_lo(p), s16_hi(p));
-            let cx = if x < 0 { 1 } else if x < self.screen_w { 0 } else { 2 };
-            let cy = if y < 0 { 4 } else if y < self.screen_h { 0 } else { 8 };
+            let (mx, my) = self.margin;
+            let cx = if x < -mx { 1 } else if x < self.screen_w + mx { 0 } else { 2 };
+            let cy = if y < -my { 4 } else if y < self.screen_h + my { 0 } else { 8 };
             cx | cy
         };
         let codes = sxy.map(out);
@@ -523,6 +526,7 @@ unsafe fn draw_polys(d: &Data, prims: *mut u8, lim: *mut u8, mdl: *const u8, ot:
         near4: *d.tsp_near_z << 2,
         screen_w: rd::<i32>(d.draw_ctx, CTX_VIEW_W) as u16 as i32,
         screen_h: rd::<i32>(d.draw_ctx, CTX_VIEW_H) as u16 as i32,
+        margin: crate::extras::view_margin().unwrap_or((0, 0)),
         light,
         fog: None,
     };
