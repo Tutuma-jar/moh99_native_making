@@ -74,6 +74,10 @@ const Z_WRITE: usize = 1;
 const Z_TEST: usize = 2;
 /// Formato del búfer de profundidad: 1/w (más cerca, más grande; se borra a 0).
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// Lo que pueden adelantarse (en entradas de la tabla) los triángulos cuyos vértices difieren en profundidad como mucho
+/// `SMALL_SPAN` unidades de SZ.
+const REACH_SMALL: f32 = 12.0;
+const SMALL_SPAN: f32 = 64.0;
 
 struct Batch {
     pipe: usize,
@@ -624,6 +628,12 @@ impl Gfx {
 
     /// Triángulos (de tres en tres vértices) con el modo dado.
     fn tris(&mut self, m: &Mode, vs: &[Vert]) {
+        self.tris_box(m, vs, false);
+    }
+
+    /// `tris`; `rect`: de un rectángulo de la consola, que no pinta su última columna ni su última fila de texels (las
+    /// coordenadas de textura de sus esquinas de la derecha y de abajo ya son las del texel de al lado).
+    fn tris_box(&mut self, m: &Mode, vs: &[Vert], rect: bool) {
         let Some(sc) = self.scissor(m.area[0], m.area[1], m.area[2], m.area[3]) else { return };
         let s = self.scale as f32;
         let textured = m.textured != 0;
@@ -662,24 +672,36 @@ impl Gfx {
                 let it = t.iter().map(|p| f(p).clamp(0.0, 255.0) as u32);
                 if max { it.max() } else { it.min() }.unwrap_or(0)
             };
-            b(|p| p.u, false) | b(|p| p.v, false) << 8 | b(|p| p.u, true) << 16 | b(|p| p.v, true) << 24
+            let (u0, v0, mut u1, mut v1) = (b(|p| p.u, false), b(|p| p.v, false), b(|p| p.u, true), b(|p| p.v, true));
+            if rect {
+                u1 = u1.saturating_sub(1).max(u0);
+                v1 = v1.saturating_sub(1).max(v0);
+            }
+            u0 | v0 << 8 | u1 << 16 | v1 << 24
         };
         // La entrada de la tabla, como mucho `depth_reach` entradas (de 16 unidades de SZ) más cerca o más lejos de la
         // que le tocaría a cada vértice por su profundidad: el orden del juego desempata lo que está casi a la par
         // (molduras, marcas de bala), pero una pared recortada junto a la cámara (entrada 2) que se alarga hasta el
         // fondo no tapa lo que tiene claramente delante (la manivela de la misión 5).
+        // Los triángulos casi a la misma profundidad en sus tres vértices (restos, chispas, sprites: el juego los adelanta
+        // a propósito hasta 10 entradas para que queden encima de donde caen) pueden ir hasta `REACH_SMALL` entradas más
+        // cerca; las paredes largas, no.
         let (slack, reach) = (self.depth_slack, self.depth_reach);
-        let zb_at = |w: f32| {
+        let zb_at = |w: f32, fwd: f32| {
             if m.zbuf < 0 {
                 0.0
             } else if w > 1.0 && reach >= 0.0 {
-                (m.zbuf as f32).clamp(w / 16.0 - reach, w / 16.0 + reach) * slack
+                (m.zbuf as f32).clamp(w / 16.0 - fwd, w / 16.0 + reach) * slack
             } else {
                 m.zbuf as f32 * slack
             }
         };
+        let fwd_of = |t: &[Vert]| {
+            let (lo, hi) = t.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.w), hi.max(p.w)));
+            if hi - lo <= SMALL_SPAN { reach.max(REACH_SMALL) } else { reach }
+        };
         let (zw, zt) = if m.zbuf >= 0 { (Z_WRITE * PIPES_PER_Z, Z_TEST * PIPES_PER_Z) } else { (Z_OFF, Z_OFF) };
-        let mk = |p: &Vert, flags: u32, uvbox: u32| V {
+        let mk = |p: &Vert, flags: u32, uvbox: u32, fwd: f32| V {
             pos: [p.x * s, p.y * s],
             uv: [p.u, p.v],
             color: p.color,
@@ -687,7 +709,7 @@ impl Gfx {
             win: m.win,
             w: p.w,
             uvbox,
-            zb: zb_at(p.w),
+            zb: zb_at(p.w, fwd),
             fog: m.fog,
             fogc: m.fog_color,
             light: m.light,
@@ -695,8 +717,8 @@ impl Gfx {
         };
         let build = |flags: u32| {
             vs.chunks(3).flat_map(|t| {
-                let bx = uvbox(t);
-                t.iter().map(move |p| mk(p, flags, bx))
+                let (bx, fwd) = (uvbox(t), fwd_of(t));
+                t.iter().map(move |p| mk(p, flags, bx, fwd))
             })
             .collect::<Vec<_>>()
         };
@@ -719,7 +741,7 @@ impl Gfx {
     fn quad(&mut self, m: &Mode, x: f32, y: f32, w: f32, h: f32, color: u32, uv: (f32, f32)) {
         let p = |dx: f32, dy: f32| Vert { x: x + dx, y: y + dy, color, u: uv.0 + dx, v: uv.1 + dy, w: 1.0, c: [0.0; 3] };
         let (a, b, c, d) = (p(0.0, 0.0), p(w, 0.0), p(0.0, h), p(w, h));
-        self.tris(m, &[a, b, c, b, c, d]);
+        self.tris_box(m, &[a, b, c, b, c, d], true);
     }
 
     /// Copia la zona dada de `native` a `hires` (lo que se ha subido a la VRAM sin pintarlo).

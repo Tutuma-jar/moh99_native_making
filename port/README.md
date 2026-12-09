@@ -48,7 +48,13 @@ vértices; el cielo, el arma y el marcador siguen yendo por el orden de la tabla
 aunque esté hasta `MOH_DEPTH_SLACK` unidades de SZ (8 por defecto; media entrada) más lejos por cada entrada de
 diferencia, así que se respetan los polígonos que los diseñadores taparon a propósito por el orden (molduras, marcas,
 sangre) y solo se corrige lo que de verdad se cruza. Lo semitransparente lo mira pero no lo escribe. `MOH_DEPTH=0` lo
-quita.
+quita. Esa ventaja tiene un tope por vértice de `MOH_DEPTH_REACH` entradas (2 por defecto), para que una pared larga
+recortada junto a la cámara no tape lo que tiene delante; los triángulos casi a la misma profundidad en sus tres
+vértices (restos, sprites) pueden adelantarse hasta 12, como hace el juego para que queden encima de donde caen. Los
+sprites montados alrededor de un punto (humo, fogonazos, chispas, sangre) van con la profundidad de ese punto menos su
+radio, y las líneas del escenario (trazadoras) con la de sus extremos. Lo de la entrada 0 (el marcador) no toma nunca
+la posición de un vértice 3D que caiga en el mismo píxel. Con `MOH_PERSP_STATS=1` el registro cuenta además cuánto
+de lo que se pinta en el escenario va con profundidad y cuánto sin ella.
 En las misiones de un jugador, entre dos fotogramas del juego (que va a 30 por segundo) se enseña uno intermedio: el
 motor vuelve a pintar el último con la cámara a medio camino del anterior, cada modelo vértice a vértice entre sus dos
 posiciones (los soldados también se mueven a 60), el arma con la cámara y lo 2D del mundo movido con ella; el marcador

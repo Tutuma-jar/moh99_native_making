@@ -213,7 +213,7 @@ pub fn init(window: &impl raw_window_handle::HasWindowHandle) {
             present: std::mem::transmute(p[9]),
             capture: std::mem::transmute(p[10]),
         });
-        PX = Box::into_raw(vec![Px { key: 0, gen: 0, seq: 0, x: 0.0, y: 0.0, w: 0.0, odd: false, v3: crate::interp::V3::default() }; PX_SIZE].into_boxed_slice())
+        PX = Box::into_raw(vec![Px { key: 0, gen: 0, seq: 0, x: 0.0, y: 0.0, w: 0.0, odd: false, h: 0.0, v3: crate::interp::V3::default() }; PX_SIZE].into_boxed_slice())
             as *mut [Px; PX_SIZE];
         // MOH_SUBPIXEL=0: los vértices en píxeles enteros, como en la consola (tiemblan al moverse).
         PX_ON = std::env::var("MOH_SUBPIXEL").map_or(true, |v| v != "0");
@@ -363,6 +363,8 @@ struct Px {
     /// La posición es la proyección de verdad, no la de la consola: el GTE recortó el vértice (fuera de ±1024) o la
     /// división se desbordó (muy cerca). El entero de la primitiva no se parece a (x, y).
     odd: bool,
+    /// La distancia de proyección (H) con que se proyectó.
+    h: f32,
     /// Lo 3D, para los fotogramas intermedios (interp.rs).
     v3: crate::interp::V3,
 }
@@ -384,7 +386,7 @@ fn px_hash(key: u32) -> usize {
 ///
 /// Otro vértice con el mismo SXY y otra profundidad no borra este: los dos quedan de candidatos, y al dibujar se elige
 /// (`polygon_pos`).
-pub fn note_sxy(key: u32, x: f64, y: f64, w: f64, odd: bool, v3: crate::interp::V3) {
+pub fn note_sxy(key: u32, x: f64, y: f64, w: f64, h: f32, odd: bool, v3: crate::interp::V3) {
     unsafe {
         if !PX_ON {
             return;
@@ -393,7 +395,7 @@ pub fn note_sxy(key: u32, x: f64, y: f64, w: f64, odd: bool, v3: crate::interp::
         let gen = PX_GEN;
         PX_SEQ = PX_SEQ.wrapping_add(1);
         let w = w as f32;
-        let new = Px { key, gen, seq: PX_SEQ, x: x as f32, y: y as f32, w, odd, v3 };
+        let new = Px { key, gen, seq: PX_SEQ, x: x as f32, y: y as f32, w, odd, h, v3 };
         let h = px_hash(key);
         let mut free = None;
         for i in 0..PX_PROBE {
@@ -630,11 +632,14 @@ pub fn exact_rotate() {
 /// monta alrededor de un punto proyectado, con esquinas reflejadas) quedaban en píxeles enteros de la consola y daban
 /// saltitos mientras el mundo se mueve suave. Los vértices que faltan se mueven lo mismo que, de media, se mueven de su
 /// entero los que sí están (o, si no está ninguno, lo que se mueve el centro). Menos de un píxel de la consola.
-pub fn sprite_subpixel(words: &[u32], out: &mut [VPos]) {
+/// Devuelve la profundidad del punto central cuando ninguna esquina está en la tabla y el centro sí (un sprite montado
+/// alrededor de un punto proyectado), y la H con que se proyectó: con ellas, gpu.rs le da profundidad al sprite entero.
+pub fn sprite_subpixel(words: &[u32], out: &mut [VPos]) -> Option<(f32, f32)> {
     let sx = |v: u32| (((v << 21) as i32) >> 21) as f32;
     if out.len() != 4 || !out.iter().any(|p| p.src == Src::Missing) {
-        return;
+        return None;
     }
+    let mut center = None;
     let mut d = (0.0f32, 0.0f32, 0u32);
     for (p, &w) in out.iter().zip(words) {
         if p.src != Src::Missing && p.src != Src::Mismatch {
@@ -648,28 +653,42 @@ pub fn sprite_subpixel(words: &[u32], out: &mut [VPos]) {
     } else {
         let (cx, cy) = words.iter().fold((0i32, 0i32), |a, &w| (a.0 + sx(w & 0xFFFF) as i32, a.1 + sx(w >> 16) as i32));
         if cx % 4 != 0 || cy % 4 != 0 {
-            return;
+            return None;
         }
         let key = ((cx / 4) as u32 & 0xFFFF) | (((cy / 4) as u32) << 16);
-        let mut c = [Px { key: 0, gen: 0, seq: 0, x: 0.0, y: 0.0, w: 0.0, odd: false, v3: Default::default() }; PX_CANDS];
+        let mut c = [Px { key: 0, gen: 0, seq: 0, x: 0.0, y: 0.0, w: 0.0, odd: false, h: 0.0, v3: Default::default() }; PX_CANDS];
         let n = px_lookup(key, &mut c);
-        let Some(e) = c[..n].iter().filter(|e| !e.odd).max_by_key(|e| e.seq) else { return };
+        let e = c[..n].iter().filter(|e| !e.odd).max_by_key(|e| e.seq)?;
+        center = (e.w > 0.0 && e.h > 0.0).then_some((e.w, e.h));
         (e.x - (cx / 4) as f32, e.y - (cy / 4) as f32)
     };
     if dx.abs() >= 1.0 || dy.abs() >= 1.0 {
-        return;
+        return None;
     }
     for p in out.iter_mut().filter(|p| p.src == Src::Missing) {
         p.x += dx;
         p.y += dy;
     }
+    center
 }
+
+/// MOH_PERSP_STATS=1: lo que se pinta en el escenario (entradas 2-0x1FD), según cómo va con el búfer de profundidad:
+/// polígonos con la profundidad de sus vértices, sprites con la de su centro, polígonos sin ella, líneas con ella y sin.
+pub fn depth_stat(k: usize) {
+    unsafe {
+        if (*addr_of_mut!(STATS)).is_some() {
+            (*addr_of_mut!(ZSTATS))[k] += 1;
+        }
+    }
+}
+
+static mut ZSTATS: [u64; 5] = [0; 5];
 
 pub fn polygon_pos(words: &[u32], out: &mut [VPos]) {
     let sx = |v: u32| (((v << 21) as i32) >> 21) as f32;
     let persp = unsafe { PERSPECTIVE };
     let n = words.len();
-    let mut cands = [[Px { key: 0, gen: 0, seq: 0, x: 0.0, y: 0.0, w: 0.0, odd: false, v3: crate::interp::V3::default() }; PX_CANDS]; 4];
+    let mut cands = [[Px { key: 0, gen: 0, seq: 0, x: 0.0, y: 0.0, w: 0.0, odd: false, h: 0.0, v3: crate::interp::V3::default() }; PX_CANDS]; 4];
     let mut nc = [0usize; 4];
     let mut any_multi = false;
     for i in 0..n {
@@ -835,6 +854,13 @@ fn persp_report() {
                 st[0], st[1], st[2], st[3], st[11], st[4], st[10], st[5], st[6], st[7], st[8], st[9]
             );
             *st = [0; 12];
+            let z = &mut *addr_of_mut!(ZSTATS);
+            crate::log!(
+                "persp: en el escenario, con profundidad {}, sprites con la de su centro {}, sin profundidad {}; \
+                 líneas con {} y sin {}",
+                z[0], z[1], z[2], z[3], z[4]
+            );
+            *z = [0; 5];
             if let Some(c) = (*addr_of_mut!(CRACK)).as_mut() {
                 crate::log!("persp: {} de {} vértices caen en otro sitio que en otro polígono", c.2, c.3);
                 (c.2, c.3) = (0, 0);

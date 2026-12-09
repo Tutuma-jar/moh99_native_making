@@ -475,9 +475,12 @@ impl Gpu {
                 // Vértices que vienen de los modelos del C (port_gte_stsxy): solo esos se recortan contra el plano cercano
                 // aquí; el escenario ya lo recorta comp.rs.
                 let mut from_c = [false; 4];
+                let mut center_w = None;
                 // Lo 2D que el juego pone en píxeles fijos (las bandas del cielo, gfx::plain) va donde dice: si una
                 // esquina coincide con el píxel de un vértice 3D, no debe tomar su posición (abría rayas negras).
-                if crate::gfx::plain(self.pkt) {
+                // Lo mismo con todo lo de la entrada 0 (marcador, anillo de vida, iconos): si una esquina caía en el píxel
+                // de un vértice del mundo, se movía con él (rayas entre los trozos del anillo, iconos que tiemblan).
+                if crate::gfx::plain(self.pkt) || self.ot_entry == Some(0) {
                     for (p, &w) in pos.iter_mut().zip(&words).take(n) {
                         let sx = |v: u32| (((v << 21) as i32) >> 21) as f32;
                         *p = crate::gfx::VPos { x: sx(w & 0xFFFF), y: sx(w >> 16), w: f32::NAN, ..Default::default() };
@@ -493,7 +496,7 @@ impl Gpu {
                             }
                         }
                     }
-                    crate::gfx::sprite_subpixel(&words[..n], &mut pos[..n]);
+                    center_w = crate::gfx::sprite_subpixel(&words[..n], &mut pos[..n]);
                     // Los triángulos que recorta comp.rs dicen sus posiciones exactas (las de la tabla pueden estar
                     // recortadas a ±1023 y repetidas).
                     if n == 3 {
@@ -521,6 +524,25 @@ impl Gpu {
                 if !known {
                     hv.iter_mut().for_each(|v| v.w = 1.0);
                 }
+                // Los sprites montados alrededor de un punto proyectado (humo, fogonazos, chispas, sangre) van con una sola
+                // profundidad en todas sus esquinas (sin deformar la textura): la de ese punto menos su radio, para que solo
+                // los tape lo que está claramente delante (un fogonazo junto a una pared no queda cortado en recto), y no
+                // se vean a través de lo que el búfer de profundidad pone delante.
+                let world = crate::gfx::depth() && self.ot_entry.is_some_and(|e| (2..=0x1FD).contains(&e));
+                let flat = match center_w {
+                    Some((wc, h)) if !known && world => {
+                        let (cx, cy) = (hv[..n].iter().map(|v| v.x).sum::<f32>() / n as f32, hv[..n].iter().map(|v| v.y).sum::<f32>() / n as f32);
+                        let kx = if crate::gfx::wide() { 0.75 } else { 1.0 };
+                        let half = hv[..n].iter().map(|v| ((v.x - cx).abs() / kx).max((v.y - cy).abs())).fold(0.0, f32::max);
+                        let w = (wc - half * wc / h).max(wc * 0.25);
+                        hv.iter_mut().for_each(|v| v.w = w);
+                        true
+                    }
+                    _ => false,
+                };
+                if world {
+                    crate::gfx::depth_stat(if known { 0 } else if flat { 1 } else { 2 });
+                }
                 let tex = textured.then_some(clut);
                 let semi = op & 2 != 0;
                 let raw = op & 1 != 0;
@@ -534,7 +556,7 @@ impl Gpu {
                     let mut m = self.hw_mode(tex, semi, raw);
                     // Búfer de profundidad para lo 3D del escenario: las entradas 2-0x1FD (en la 0x1FF y la 0x1FE van
                     // el cielo, las estrellas y la luna; en la 1, el arma, la mira y el visor; en la 0, el marcador).
-                    m.zbuf = self.ot_entry.filter(|e| known && crate::gfx::depth() && (2..=0x1FD).contains(e));
+                    m.zbuf = self.ot_entry.filter(|e| (known || flat) && crate::gfx::depth() && (2..=0x1FD).contains(e));
                     // Niebla por píxel (fog.rs): si se sabe el color sin niebla de los vértices y con qué curva.
                     if known && crate::fog::on() {
                         let mut f = None;
@@ -590,7 +612,12 @@ impl Gpu {
                             out3.extend(t.map(|i| pos[i].v3));
                         }
                     }
-                    crate::interp::rec_tris(&m, &out, &out3, self.ot_entry, known);
+                    // Los intermedios (interp.rs) pintan sin profundidad lo que no la sabe por sus vértices, como antes.
+                    let mut mr = m;
+                    if flat {
+                        mr.zbuf = None;
+                    }
+                    crate::interp::rec_tris(&mr, &out, &out3, self.ot_entry, known);
                     crate::gfx::triangles(&m, &out);
                 }
             }
@@ -598,6 +625,7 @@ impl Gpu {
                 let gouraud = op & 0x10 != 0;
                 let semi = op & 2 != 0;
                 let mut pts = Vec::new();
+                let mut xys = Vec::new();
                 let mut k = 1;
                 let mut cw = c[0];
                 while k < c.len() {
@@ -614,6 +642,7 @@ impl Gpu {
                     let (r, g, b) = col(cw);
                     let xy = c[k];
                     pts.push(Vtx { x: sx11(xy & 0xFFFF) + self.ox, y: sx11(xy >> 16) + self.oy, r, g, b, u: 0, v: 0 });
+                    xys.push(xy);
                     k += 1;
                 }
                 for s in pts.windows(2) {
@@ -632,11 +661,27 @@ impl Gpu {
                         w: 1.0,
                         c: [0.0; 3],
                     };
-                    for s in pts.windows(2) {
+                    // Las líneas del escenario (trazadoras) con la profundidad de sus extremos, si salieron del GTE: así no
+                    // se ven a través de lo que el búfer de profundidad pone delante.
+                    let world = crate::gfx::depth() && self.ot_entry.is_some_and(|e| (2..=0x1FD).contains(&e));
+                    for (j, s) in pts.windows(2).enumerate() {
                         if (s[1].x - s[0].x).abs() <= 1023 && (s[1].y - s[0].y).abs() <= 511 {
                             let c1 = if gouraud { &s[1] } else { &s[0] };
-                            crate::interp::rec_line(&m, hv(&s[0], &s[0]), hv(&s[1], c1), self.ot_entry);
-                            crate::gfx::line(&m, hv(&s[0], &s[0]), hv(&s[1], c1));
+                            let (a, b) = (hv(&s[0], &s[0]), hv(&s[1], c1));
+                            crate::interp::rec_line(&m, a, b, self.ot_entry);
+                            let mut mz = m;
+                            let (mut az, mut bz) = (a, b);
+                            if world {
+                                let mut p = [crate::gfx::VPos::default(); 2];
+                                crate::gfx::polygon_pos(&[xys[j], xys[j + 1]], &mut p);
+                                let ok = p.iter().all(|p| p.w > 0.0);
+                                if ok {
+                                    (az.w, bz.w) = (p[0].w, p[1].w);
+                                    mz.zbuf = self.ot_entry;
+                                }
+                                crate::gfx::depth_stat(if ok { 3 } else { 4 });
+                            }
+                            crate::gfx::line(&mz, az, bz);
                         }
                     }
                 }
