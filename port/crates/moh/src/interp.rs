@@ -16,8 +16,8 @@
 //!   - cada objeto, vértice a vértice entre su posición en A y en B (emparejados por su orden dentro del objeto; si
 //!     el objeto no tiene los mismos vértices en los dos, se queda en B);
 //!   - el arma, igual pero en el espacio de la cámara (va con ella);
-//!   - estrellas y luna, solo con el giro de la cámara (las estrellas son puntos 2D: su posición 3D sale de la de su
-//!     proyección, `rec_rect`);
+//!   - estrellas y luna (entera, desde su centro), solo con el giro de la cámara (las estrellas son puntos 2D: su
+//!     posición 3D sale de la de su proyección, `rec_rect`);
 //!   - los sprites montados alrededor de un punto proyectado (humo, polvo de los impactos), enteros con ese punto, sin
 //!     deformarse (una esquina que caía por casualidad en el píxel de un vértice del escenario se iba con él y el
 //!     sprite se estiraba al mover la cámara);
@@ -706,6 +706,20 @@ impl Ctx<'_> {
         (nx - (sx + b.of[0]), ny - (sy + b.of[1]))
     }
 
+    /// Cuánto se mueve en pantalla el punto (x, y) del cielo de B (`v`, un vértice del cielo, da su centro y su H): solo
+    /// el giro, sin la traslación; da igual a qué distancia.
+    fn turned(&self, v: &V3, x: f32, y: f32) -> (f32, f32) {
+        let b = self.b;
+        let kx = if self.wide { 0.75 } else { 1.0 };
+        let (sx, sy) = (x - b.off.0 as f32 - v.of[0], y - b.off.1 as f32 - v.of[1]);
+        let c = mul(&self.rot_b, [sx / (v.h * kx), sy / v.h, 1.0]);
+        if c[2] < 0.01 {
+            return (0.0, 0.0);
+        }
+        let (nx, ny) = self.project(c, v.h, v.of, b.off);
+        (nx - x, ny - y)
+    }
+
     /// Cuánto se mueve en pantalla el punto 3D `v` de B, que cayó en (x, y). None si queda detrás de la cámara, o si
     /// es un punto del escenario o de un objeto muy lejos de la profundidad de la entrada `entry` (un vértice cualquiera
     /// que cayó en el mismo píxel, no el del sprite: los sprites van como mucho unas 50 entradas por delante).
@@ -772,10 +786,16 @@ fn draw(a: &Frame, b: &Frame, t: f32, to: (i32, i32)) {
                 let any3d = v3.iter().any(|v| v.kind != NONE);
                 let world = entry.is_some_and(|e| (1..=0x1FD).contains(&e));
                 // La luna (entrada 0x1FE), con el cielo.
-                let sky = entry.is_some_and(|e| e >= 0x1FE) && v3.iter().any(|v| v.kind == SKY);
+                // Entera, girada con el cielo desde su centro: su cuarto vértice se hace en 2D y los otros no siempre
+                // se encuentran en la tabla; rehechos uno a uno, alguno caía en el de otra cosa y la luna se estiraba.
+                let sky = entry.filter(|&e| e >= 0x1FE).and_then(|_| v3.iter().find(|v| v.kind == SKY));
                 if let Some((dx, dy)) = anchor.and_then(|(v, x, y)| cx.moved(&v, x, y, *entry)) {
                     out.extend(vs.iter().map(|v| Vert { x: v.x + d.0 as f32 + dx, y: v.y + d.1 as f32 + dy, ..*v }));
-                } else if ((any3d || (*persp && entry.is_some_and(|e| (2..=0x1FD).contains(&e)))) && world) || sky {
+                } else if let Some(sv) = sky {
+                    let (sx, sy) = vs.iter().fold((0.0, 0.0), |(x, y), v| (x + v.x, y + v.y));
+                    let (dx, dy) = cx.turned(sv, sx / n as f32, sy / n as f32);
+                    out.extend(vs.iter().map(|v| Vert { x: v.x + d.0 as f32 + dx, y: v.y + d.1 as f32 + dy, ..*v }));
+                } else if (any3d || (*persp && entry.is_some_and(|e| (2..=0x1FD).contains(&e)))) && world {
                     for (tri, tri3) in vs.as_chunks::<3>().0.iter().zip(v3.as_chunks::<3>().0) {
                         let tri3 = complete(b, tri, tri3, *persp, cx.wide, &mut rebuilt);
                         let p = [0, 1, 2].map(|i| cx.place(&tri3[i], false));

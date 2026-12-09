@@ -60,7 +60,8 @@ En las misiones de un jugador, entre dos fotogramas del juego (que va a 30 por s
 motor vuelve a pintar el último con la cámara a medio camino del anterior, cada modelo vértice a vértice entre sus dos
 posiciones (los soldados también se mueven a 60), el arma con la cámara y lo 2D del mundo movido con ella; el marcador
 no cambia. Las estrellas giran con el cielo en cada imagen y en su posición sin redondear (antes se quedaban quietas
-una imagen de cada dos y saltaban: temblaban al girar), y los sprites del humo y del polvo de los impactos se mueven
+una imagen de cada dos y saltaban: temblaban al girar), la luna gira entera desde su centro (rehecha vértice a vértice
+se estiraba), y los sprites del humo y del polvo de los impactos se mueven
 enteros con su punto central (antes una esquina podía irse con un vértice del escenario y el sprite se estiraba).
 Lo que se ve a medio giro y el juego no dibujó lo pone el escenario del fotograma anterior. Sale de lo que
 proyecta el GTE (de qué es cada vértice lo dice el C con `port_draw_tag`, src/level/port_draw.h) y no cambia nada del
