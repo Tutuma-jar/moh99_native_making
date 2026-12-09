@@ -845,6 +845,12 @@ void Player_DrawScope(Obj *obj) {
     u32 *col = mdl->colors;
     s32 n = *(pw++);
     u32 *ot = g_DrawCtx.ot;
+#ifdef PORT
+    s32 minX = 0x7FFF;
+    s32 maxX = -0x8000;
+    u32 minC = 0;
+    u32 maxC = 0;
+#endif
 
     if (g_DrawCtx.bufIdx != 0) {
         prim = (POLY_G3 *) (g_SectorBuf + 0x400);
@@ -884,6 +890,24 @@ void Player_DrawScope(Obj *obj) {
         c1 = col[(w >> 10) & 0x3FF];
         c2 = col[(w >> 20) & 0x3FF];
         gte_stsxy3(&prim->x0, &prim->x1, &prim->x2);
+#ifdef PORT
+        {
+            s32 xs[3];
+            u32 cs[3];
+            s32 k;
+
+            xs[0] = prim->x0, xs[1] = prim->x1, xs[2] = prim->x2;
+            cs[0] = c0, cs[1] = c1, cs[2] = c2;
+            for (k = 0; k < 3; k++) {
+                if (xs[k] < minX) {
+                    minX = xs[k], minC = cs[k];
+                }
+                if (xs[k] > maxX) {
+                    maxX = xs[k], maxC = cs[k];
+                }
+            }
+        }
+#endif
         ((P_TAG *) prim)->len = 6;
         PRIM_RGB(prim, 0) = c0;
         PRIM_RGB(prim, 1) = c1;
@@ -897,6 +921,26 @@ void Player_DrawScope(Obj *obj) {
         }
     }
 
+#ifdef PORT
+    /* Panorámico (port/crates/moh/src/gfx.rs): el GTE estrecha la X a 3/4 y la máscara solo tapaba el centro de la
+       pantalla; a los lados se veía la escena. Los lados, del color de su borde. */
+    if (port_widescreen() && minX < maxX) {
+        static POLY_F4 sides[2][2];
+        POLY_F4 *sp = sides[g_DrawCtx.bufIdx != 0];
+        s32 i;
+
+        for (i = 0; i < 2; i++) {
+            s32 x0 = i == 0 ? -64 : maxX - 1;
+            s32 x1 = i == 0 ? minX + 1 : 576;
+            u32 c = i == 0 ? minC : maxC;
+
+            setPolyF4(&sp[i]);
+            setRGB0(&sp[i], c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF);
+            setXY4(&sp[i], x0, -16, x1, -16, x0, 256, x1, 256);
+            addPrim(ot + 1, &sp[i]);
+        }
+    }
+#endif
     ctx = &g_DrawCtx;
     /* Deja la proyección del juego. */
     gte_SetGeomScreen(ctx->projDist);
