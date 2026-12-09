@@ -121,6 +121,9 @@ struct Gfx {
     clear_depth: bool,
     /// Unidades de SZ por entrada de la tabla (`MOH_DEPTH_SLACK`; una entrada son 16).
     depth_slack: f32,
+    /// Cuántas entradas puede apartarse la de un vértice de la que le toca por su profundidad (`MOH_DEPTH_REACH`;
+    /// negativo: sin tope).
+    depth_reach: f32,
     pipes: Vec<wgpu::RenderPipeline>,
     draw_bg: wgpu::BindGroup,
     disp_pipe: wgpu::RenderPipeline,
@@ -493,6 +496,7 @@ impl Gfx {
             depth_view,
             clear_depth: true,
             depth_slack: std::env::var("MOH_DEPTH_SLACK").ok().and_then(|v| v.parse().ok()).unwrap_or(8.0),
+            depth_reach: std::env::var("MOH_DEPTH_REACH").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0),
             pipes,
             draw_bg,
             disp_pipe,
@@ -660,7 +664,20 @@ impl Gfx {
             };
             b(|p| p.u, false) | b(|p| p.v, false) << 8 | b(|p| p.u, true) << 16 | b(|p| p.v, true) << 24
         };
-        let zb = if m.zbuf >= 0 { m.zbuf as f32 * self.depth_slack } else { 0.0 };
+        // La entrada de la tabla, como mucho `depth_reach` entradas (de 16 unidades de SZ) más cerca o más lejos de la
+        // que le tocaría a cada vértice por su profundidad: el orden del juego desempata lo que está casi a la par
+        // (molduras, marcas de bala), pero una pared recortada junto a la cámara (entrada 2) que se alarga hasta el
+        // fondo no tapa lo que tiene claramente delante (la manivela de la misión 5).
+        let (slack, reach) = (self.depth_slack, self.depth_reach);
+        let zb_at = |w: f32| {
+            if m.zbuf < 0 {
+                0.0
+            } else if w > 1.0 && reach >= 0.0 {
+                (m.zbuf as f32).clamp(w / 16.0 - reach, w / 16.0 + reach) * slack
+            } else {
+                m.zbuf as f32 * slack
+            }
+        };
         let (zw, zt) = if m.zbuf >= 0 { (Z_WRITE * PIPES_PER_Z, Z_TEST * PIPES_PER_Z) } else { (Z_OFF, Z_OFF) };
         let mk = |p: &Vert, flags: u32, uvbox: u32| V {
             pos: [p.x * s, p.y * s],
@@ -670,7 +687,7 @@ impl Gfx {
             win: m.win,
             w: p.w,
             uvbox,
-            zb,
+            zb: zb_at(p.w),
             fog: m.fog,
             fogc: m.fog_color,
             light: m.light,
