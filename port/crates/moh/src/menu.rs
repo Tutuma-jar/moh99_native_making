@@ -11,8 +11,8 @@
 //! elegido se guarda en `red.ini`, junto a moh.exe. Si en la partida el otro se va, el juego vuelve a abrirse en el menú
 //! (`back_to_menu`), con `MOH_MENU_MSG` diciendo por qué.
 //!
-//! Teclas: flechas, Intro (aceptar), Escape (atrás); en los campos de texto se escribe sin más. Con mando: cruceta, ✕ y
-//! ○. Para probarlo sin manos, `MOH_INPUT` (botones) y `MOH_TYPE` (texto, video.rs).
+//! Teclas: flechas, Intro (aceptar), Escape (atrás), como en los menús del juego; en los campos de texto se escribe sin
+//! más. Con mando: cruceta, ✕ y △ (o ○). Para probarlo sin manos, `MOH_INPUT` (botones) y `MOH_TYPE` (texto, video.rs).
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -789,7 +789,7 @@ impl Menu {
                         Tog::Rollback => p.rollback = !p.rollback,
                     }
                     sfx::play(sfx::MOVE);
-                } else if new & btn::CIRCLE != 0 {
+                } else if new & (btn::CIRCLE | btn::TRIANGLE) != 0 {
                     self.back();
                 }
             }
@@ -797,7 +797,7 @@ impl Menu {
                 if new & (btn::CROSS | btn::START) != 0 {
                     return self.act(a);
                 }
-                if new & btn::CIRCLE != 0 {
+                if new & (btn::CIRCLE | btn::TRIANGLE) != 0 {
                     self.back();
                 }
             }

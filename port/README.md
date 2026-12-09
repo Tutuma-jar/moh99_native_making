@@ -125,8 +125,7 @@ menos), así que una grabación apunta si se hizo en panorámico y se repite igu
 ratón gira la vista y la mira se queda en el centro (el juego la mueve por la pantalla y solo gira la vista al llegar al
 borde). Apuntando va a la mitad de velocidad, y con la mira telescópica a un sexto, para afinar; el cuerpo sigue
 clavado al apuntar, como en el juego. Teclas: W/S andar, A/D de lado, botón izquierdo disparar, derecho apuntar, Espacio
-saltar, C o Control agacharse, E o R usar y recargar, Q o la rueda cambiar de arma, Esc pausa (con el modo puesto, Esc
-no cierra). Las flechas, Intro y las demás teclas del mando siguen valiendo, y las teclas se pasan a los botones del
+saltar, C o Control agacharse, E o R usar y recargar, Q o la rueda cambiar de arma, Esc pausa. Las flechas, Intro y las demás teclas del mando siguen valiendo, y las teclas se pasan a los botones del
 esquema de control elegido en el juego, así que vale con cualquiera. En los menús y fuera de las misiones el ratón no
 hace nada y el cursor se ve. `MOH_MOUSE_SENS` multiplica la sensibilidad (1: 0,05° por cuenta) y `MOH_MOUSE_INVERT=1`
 invierte el eje vertical. Mueve al jugador 1 (en red, al de cada PC). Cambia lo que hace el juego, así que las
@@ -140,13 +139,16 @@ pasa de lo que ese margen cubre: cerca del tope se frena suave, sin pararse en s
 media vuelta). Como la cámara de cada fotograma la pone el juego en el anterior, y con pantallas de más de 60 Hz se
 enseña uno más tarde, al girar muy rápido ese giro adelantado son dos o tres fotogramas del juego. Subido a un arma fija, el ratón la gira y sube o baja su mirada (prop.c).
 
-Teclas (sin el modo ratón): flechas (cruceta), Intro (Start), Retroceso (Select), Z (✕), X (○), A (□), S (△), Q/W (L1/R1), 1/2 (L2/R2).
+Teclas (sin el modo ratón): flechas (cruceta), Retroceso (Select), Z (✕), X (○), A (□), S (△), Q/W (L1/R1), 1/2 (L2/R2).
+Intro acepta y Esc vuelve atrás en todas las pantallas, sean del juego o del motor (los menús del juego aceptan con ✕,
+casi todos también con Start, y vuelven con △: en ellos Intro es ✕ y Start a la vez y Esc es △); en la misión los dos
+pausan y, en la pausa, Intro elige (✕) y Esc la cierra (Start).
 El segundo jugador (pantalla partida): I/J/K/L (cruceta), Y (Start), T (Select), N (✕), M (○), H (□), U (△), 7/8
 (L1/R1), 9/0 (L2/R2); su mando queda conectado al pulsar una de ellas. Los mandos de Windows (XInput) también valen: el
 primero es el del puerto 1 y el segundo el del puerto 2 (A ✕, B ○, X □, Y △, LB/RB L1/R1, gatillos L2/R2, el stick
 izquierdo hace de cruceta), y detrás de ellos los de Sony, DualShock 4 y DualSense, por cable o Bluetooth (sus
 botones; Options es Start y Share/Create, Select). F1 alterna entre la pantalla y la VRAM entera, F12 guarda una captura
-(`shot_<fotograma>.bmp`) y Escape cierra (con el modo ratón en una misión, pausa).
+(`shot_<fotograma>.bmp`). Para salir, se cierra la ventana.
 
 La tarjeta de memoria de la ranura 1 es `tarjeta1.mcr`, junto al ejecutable (u otra ruta en `MOH_CARD`): una imagen de
 128 KB con el formato de la tarjeta de verdad, la misma que usan los emuladores. Si no existe, la tarjeta está vacía y

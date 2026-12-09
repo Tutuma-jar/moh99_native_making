@@ -108,10 +108,11 @@ Para jugar en red, los dos tenéis que tener esta misma carpeta (el mismo juego 
 El disco: la imagen .bin del CD (MODE2/2352), en esta carpeta, o elígela en el lanzador.
 La partida guardada va en tarjeta1.mcr y el registro en moh.log, aquí mismo.
 
-Teclas: flechas (cruceta), Intro (Start), Retroceso (Select), Z (X), X (círculo), A (cuadrado), S (triángulo),
+Intro acepta y Escape vuelve atrás en todos los menús; jugando, los dos pausan, y en la pausa Intro elige y
+Escape vuelve al juego. Teclas: flechas (cruceta), Retroceso (Select), Z (X), X (círculo), A (cuadrado), S (triángulo),
 Q/W (L1/R1), 1/2 (L2/R2). Con «Ratón y teclado»: W A S D andar, el ratón apunta, clic izquierdo dispara,
 derecho apunta, Espacio salta, C se agacha, E usa, R recarga, Q o la rueda cambian de arma, F2 lo quita.
-Los mandos de Xbox y de PlayStation (DualShock 4 y DualSense) también valen. F12 guarda una captura. Escape cierra.
+Los mandos de Xbox y de PlayStation (DualShock 4 y DualSense) también valen. F12 guarda una captura. Para salir, cierra la ventana.
 '@
 Set-Content -Path (Join-Path $out 'LEEME.txt') -Value $leeme -Encoding utf8
 

@@ -153,6 +153,37 @@ pub fn on_overlay(file: &str) {
     s.used = s.moved;
 }
 
+extern "C" {
+    static level__g_Paused: i32;
+    static level2p__g_Paused: i32;
+}
+
+/// Dónde está el jugador, para las teclas que hacen lo mismo en todas las pantallas (Intro y Esc, video.rs).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    /// Los menús de la shell (y los del motor).
+    Menu,
+    /// Una misión, jugando.
+    Play,
+    /// Una misión, en la pausa.
+    Paused,
+}
+
+pub fn screen() -> Screen {
+    let paused = unsafe {
+        match state().level {
+            1 => level__g_Paused != 0,
+            2 => level2p__g_Paused != 0,
+            _ => return Screen::Menu,
+        }
+    };
+    if paused {
+        Screen::Paused
+    } else {
+        Screen::Play
+    }
+}
+
 /// El modo ratón manda en el teclado (hay misión y está pedido): video.rs deja entonces las teclas que chocan.
 pub fn active() -> bool {
     let s = state();

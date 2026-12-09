@@ -441,9 +441,8 @@ pub fn present_screen(rect: (i32, i32, i32, i32)) -> u32 {
 fn show(st: &mut State, over: Option<crate::psx::gpu::Display>) {
     {
         let w = &mut st.window;
-        // Con el modo ratón en una misión, Esc pausa (mouse.rs).
-        let esc_quits = !crate::mouse::active() && !MENU.load(Ordering::Relaxed);
-        if !w.is_open() || (w.is_key_down(Key::Escape) && esc_quits) {
+        // Esc ya no cierra el juego: vuelve atrás o pausa (`local_buttons`).
+        if !w.is_open() {
             crate::log!("ventana cerrada");
             crate::net::bye();
             std::process::exit(0);
@@ -595,7 +594,6 @@ fn local_buttons(st: &mut State, mouse_buttons: u16) -> u32 {
         (Key::Down, btn::DOWN),
         (Key::Left, btn::LEFT),
         (Key::Right, btn::RIGHT),
-        (Key::Enter, btn::START),
         (Key::Backspace, btn::SELECT),
         (Key::Z, btn::CROSS),
         (Key::X, btn::CIRCLE),
@@ -623,6 +621,21 @@ fn local_buttons(st: &mut State, mouse_buttons: u16) -> u32 {
         (Key::Key0, btn::R2),
     ];
     let mut b: u32 = mouse_buttons as u32;
+    // Intro acepta y Esc vuelve atrás, en todas las pantallas: los menús del juego aceptan con ✕ (casi todos también
+    // con START, pero no los de la tarjeta de memoria; en el briefing ✕ vuelve a la página anterior y solo START sigue:
+    // Intro pulsa los dos, y donde valen los dos hacen lo mismo) y vuelven con △; en la misión, START pausa y, en la
+    // pausa, ✕ elige y START la cierra (ahí Intro es solo ✕: con START, «salir» no se podía elegir).
+    let (enter, esc) = match crate::mouse::screen() {
+        crate::mouse::Screen::Menu => (btn::CROSS | btn::START, btn::TRIANGLE),
+        crate::mouse::Screen::Play => (btn::START, btn::START),
+        crate::mouse::Screen::Paused => (btn::CROSS, btn::START),
+    };
+    if w.is_key_down(Key::Enter) {
+        b |= enter as u32;
+    }
+    if w.is_key_down(Key::Escape) {
+        b |= esc as u32;
+    }
     for (k, bit) in keys {
         if modern && matches!(k, Key::A | Key::S | Key::Q | Key::W | Key::Key1 | Key::Key2) {
             continue;
