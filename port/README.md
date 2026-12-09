@@ -114,6 +114,11 @@ hace nada y el cursor se ve. `MOH_MOUSE_SENS` multiplica la sensibilidad (1: 0,0
 invierte el eje vertical. Mueve al jugador 1 (en red, al de cada PC). Cambia lo que hace el juego, así que las
 grabaciones guardan el ratón.
 
+La mira es inmediata: el juego lee el ratón a 30 fotogramas por segundo y lo que pinta llega a la pantalla unos 3
+fotogramas después, pero cada imagen (también las intermedias de 60 fps) se pinta ya girada con todo lo que se ha movido
+el ratón y el juego aún no ha enseñado. Solo cambia la imagen: el juego, las grabaciones y la red siguen igual. En las
+misiones de un jugador (LEVEL); `MOH_MOUSE_AHEAD=0` lo quita.
+
 Teclas (sin el modo ratón): flechas (cruceta), Intro (Start), Retroceso (Select), Z (✕), X (○), A (□), S (△), Q/W (L1/R1), 1/2 (L2/R2).
 El segundo jugador (pantalla partida): I/J/K/L (cruceta), Y (Start), T (Select), N (✕), M (○), H (□), U (△), 7/8
 (L1/R1), 9/0 (L2/R2); su mando queda conectado al pulsar una de ellas. Los mandos de Windows (XInput) también valen: el

@@ -9,6 +9,10 @@
  * para el mando `pad`; si no, 0. */
 s32 port_mouse_look(s32 pad, s32 *dx, s32 *dy);
 
+/* Después de girar: por cuánto se dividió el movimiento y el cabeceo que quedó (para que el motor gire cada imagen con
+ * lo que el ratón se ha movido desde entonces, sin esperar al juego). */
+void port_mouse_seen(s32 div, s32 pitch);
+
 /* La mira en reposo: en LEVEL2P, la de su vista (media pantalla, o entera con la pantalla propia). */
 #ifdef LEVEL2P
 #define PORT_CROSS_Y(full, half) VIEW_H2(full, half)
@@ -37,13 +41,15 @@ static void Player_MouseLook(Obj *obj, PlayerCtl *ctl, CameraCtl *cam, s32 dx, s
         ctl->crossX = 0x100;
         ctl->crossY = PORT_CROSS_Y(0x83, 0x47);
     }
+    s32 div = 1;
+
     if (ctl->flags & PL_SCOPE_MASK) {
-        dx /= 6;
-        dy /= 6;
+        div = 6;
     } else if (mode < CMODE_AIM_SNIPER) {
-        dx /= 2;
-        dy /= 2;
+        div = 2;
     }
+    dx /= div;
+    dy /= div;
     ctl->yaw += dx;
     pitch = ctl->pitch - dy;
     if (pitch > lim) {
@@ -70,4 +76,5 @@ static void Player_MouseLook(Obj *obj, PlayerCtl *ctl, CameraCtl *cam, s32 dx, s
         Player_AimCamera(obj, ctl, cam);
     }
     ctl->ctlModePrev = mode;
+    port_mouse_seen(div, ctl->pitch);
 }

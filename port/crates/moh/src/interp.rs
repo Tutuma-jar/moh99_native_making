@@ -102,6 +102,8 @@ struct Frame {
     of: [f32; 2],
     /// Se puede usar (no hubo nada que no se sepa repetir).
     ok: bool,
+    /// Lo que el juego había gastado del ratón cuando se puso esta cámara (mouse.rs, `ahead`).
+    used: (i64, i64),
 }
 
 struct State {
@@ -113,6 +115,8 @@ struct State {
     /// Fotograma que se está montando (el siguiente `DrawOTag` lo cierra).
     building: u32,
     cam: Option<Cam>,
+    cam_used: (i64, i64),
+    used_next: (i64, i64),
     tags: Vec<Tag>,
     pos: Vec<[f32; 3]>,
     /// La etiqueta en curso: índice en `tags`.
@@ -151,6 +155,8 @@ fn st() -> &'static mut State {
                 level: false,
                 building: 1,
                 cam: None,
+                cam_used: (0, 0),
+                used_next: (0, 0),
                 tags: Vec::new(),
                 pos: Vec::new(),
                 cur: None,
@@ -217,7 +223,10 @@ pub unsafe extern "C" fn port_draw_camera(m: *const crate::psx::libgte::Matrix, 
     let m = &*m;
     let r = m.m.map(|row| row.map(|v| v as f32 / 4096.0));
     let t = m.t.map(|v| v as f32);
-    st().cam = Some(Cam { r, t, h: proj as f32 });
+    let s = st();
+    s.cam = Some(Cam { r, t, h: proj as f32 });
+    // La cámara que pinta un fotograma la puso el juego en el anterior: lleva el ratón gastado hasta entonces.
+    s.cam_used = std::mem::replace(&mut s.used_next, crate::mouse::used());
 }
 
 /// El GTE ha proyectado un vértice: `c`, en el espacio de la cámara; `h`, `ofx`, `ofy`, como estaban.
@@ -276,6 +285,7 @@ pub fn frame_begin(off: (i32, i32), area: (i32, i32, i32, i32), nodraw: bool) ->
         tags: std::mem::take(&mut s.tags),
         pos: std::mem::take(&mut s.pos),
         ok: true,
+        used: s.cam_used,
         ..Default::default()
     });
     true
@@ -403,6 +413,10 @@ pub fn before_present(x: i32, y: i32) {
         s.shown = (a.id, 0);
         s.shown_at = Some(std::time::Instant::now());
         if s.force_t.is_none() && !s.lag {
+            // La mira inmediata: si el ratón se ha movido desde que el juego pintó A, A otra vez con la vista girada.
+            if a.ok && crate::mouse::ahead(a.used).is_some_and(|d| d != (0.0, 0.0)) {
+                draw(a, a, 1.0, a.off);
+            }
             return;
         }
     } else {
@@ -574,6 +588,26 @@ fn blend_cam(a: &Cam, b: &Cam, t: f32) -> Cam {
     Cam { r, t: tt, h: a.h + (b.h - a.h) * t }
 }
 
+/// La cámara `b` girada `yaw` y `pitch` (unidades de ángulo del juego: 4096 por vuelta, en 16.16), con el ojo y la H de
+/// `at`. El rumbo, alrededor de la vertical del mundo; el cabeceo, alrededor del eje horizontal de la cámara.
+fn turn(b: &Cam, at: &Cam, yaw: f32, pitch: f32) -> Cam {
+    let k = std::f32::consts::TAU / (4096.0 * 65536.0);
+    let (ay, ap) = (yaw * k * YAW_SIGN, pitch * k * PITCH_SIGN);
+    let (s, _) = split(&b.r);
+    let q: M3 = [0, 1, 2].map(|i| b.r[i].map(|v| v / s[i]));
+    let (cy, sy) = (ay.cos(), ay.sin());
+    let ry: M3 = [[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]];
+    let (cp, sp) = (ap.cos(), ap.sin());
+    let rx: M3 = [[1.0, 0.0, 0.0], [0.0, cp, -sp], [0.0, sp, cp]];
+    let g = matmul(&rx, &matmul(&q, &ry));
+    let r: M3 = [0, 1, 2].map(|i| g[i].map(|v| v * s[i]));
+    let eye = mul(&inverse(&at.r), at.t).map(|v| -v);
+    Cam { r, t: mul(&r, eye).map(|v| -v), h: at.h }
+}
+
+const YAW_SIGN: f32 = -1.0;
+const PITCH_SIGN: f32 = -1.0;
+
 /// Lo que hace falta para pasar posiciones de A y B al intermedio.
 struct Ctx<'a> {
     a: &'a Frame,
@@ -649,7 +683,12 @@ impl Ctx<'_> {
 fn draw(a: &Frame, b: &Frame, t: f32, to: (i32, i32)) {
     let ra_inv = inverse(&a.cam.r);
     let rb_inv = inverse(&b.cam.r);
-    let cam = blend_cam(&a.cam, &b.cam, t);
+    let mut cam = blend_cam(&a.cam, &b.cam, t);
+    // La mira inmediata: con el modo ratón, el giro es siempre el de B (el último que ha hecho el juego) más lo que el
+    // ratón se ha movido desde entonces, sin quedarse a medio camino entre A y B; la posición sí va a medio camino.
+    if let Some((yaw, pitch)) = crate::mouse::ahead(b.used) {
+        cam = turn(&b.cam, &cam, yaw, pitch);
+    }
     let rot_b = matmul(&cam.r, &rb_inv);
     let a_tags = a.tags.iter().enumerate().filter(|(_, t)| t.kind == OBJ || t.kind == VIEW).map(|(i, t)| (t.id, i)).collect();
     let cx = Ctx { a, b, t, cam, ra_inv, rb_inv, rot_b, a_tags, wide: crate::gfx::wide(), to };

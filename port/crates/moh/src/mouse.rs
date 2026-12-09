@@ -50,6 +50,16 @@ struct State {
     wheel: u32,
     /// MOH_INPUT: (retrazado, duración, dx, dy, botones del ratón y teclas: bit 0 lmb, 1 rmb, 2 kw, 3 ka, 4 ks, 5 kd).
     script: Vec<(u64, u64, i32, i32, u8)>,
+    /// Para la mira inmediata (`ahead`), solo de la imagen: por jugador, todo lo movido y todo lo que el juego ya ha
+    /// gastado (o se ha tirado), y lo último que dijo el C del ratón (por cuánto divide y el cabeceo que quedó).
+    moved: [(i64, i64); 2],
+    used: [(i64, i64); 2],
+    div: [i32; 2],
+    pitch: [i32; 2],
+    /// El último jugador cuyo ratón pidió el C (al que se refiere `port_mouse_seen`).
+    asked: usize,
+    /// El jugador de este PC (el que enseña la pantalla).
+    local: usize,
 }
 
 static mut STATE: Option<State> = None;
@@ -66,6 +76,10 @@ pub fn save() -> Snap {
 pub fn load(v: &Snap) {
     let s = state();
     (s.acc, s.age, s.on, s.wheel) = *v;
+    // Lo que queda sin gastar vuelve a ser lo de la foto.
+    for p in 0..2 {
+        s.used[p] = (s.moved[p].0 - s.acc[p].0 as i64, s.moved[p].1 - s.acc[p].1 as i64);
+    }
 }
 
 fn state() -> &'static mut State {
@@ -81,6 +95,12 @@ fn state() -> &'static mut State {
             on: [false; 2],
             wheel: 0,
             script: script(),
+            moved: [(0, 0); 2],
+            used: [(0, 0); 2],
+            div: [1; 2],
+            pitch: [0; 2],
+            asked: 0,
+            local: 0,
         })
     }
 }
@@ -130,6 +150,7 @@ pub fn on_overlay(file: &str) {
         _ => 0,
     };
     s.acc = [(0, 0); 2];
+    s.used = s.moved;
 }
 
 /// El modo ratón manda en el teclado (hay misión y está pedido): video.rs deja entonces las teclas que chocan.
@@ -185,6 +206,7 @@ fn hwnd(w: &Window) -> Option<isize> {
 /// PC) y el movimiento del ratón (antes de pasar por la red y la grabación).
 pub fn poll(w: &mut Window, frame: u64, player: usize) -> (u16, Mouse) {
     let s = state();
+    s.local = player.min(1);
     if w.is_key_pressed(Key::F2, KeyRepeat::No) {
         s.want = !s.want;
         crate::log!("modo ratón: {}", if s.want { "sí" } else { "no" });
@@ -276,15 +298,20 @@ pub fn apply(mice: [Mouse; 2]) {
     let s = state();
     for (p, m) in mice.into_iter().enumerate() {
         s.on[p] = m.on;
-        if !m.on {
+        let drop = |s: &mut State| {
+            s.used[p] = (s.used[p].0 + s.acc[p].0 as i64, s.used[p].1 + s.acc[p].1 as i64);
             s.acc[p] = (0, 0);
+        };
+        if !m.on {
+            drop(s);
             continue;
         }
         s.age[p] += 1;
         if s.age[p] > STALE {
-            s.acc[p] = (0, 0);
+            drop(s);
         }
         s.acc[p] = (s.acc[p].0.saturating_add(m.dx), s.acc[p].1.saturating_add(m.dy));
+        s.moved[p] = (s.moved[p].0 + m.dx as i64, s.moved[p].1 + m.dy as i64);
     }
 }
 
@@ -299,7 +326,48 @@ pub unsafe extern "C" fn port_mouse_look(pad: i32, dx: *mut i32, dy: *mut i32) -
     }
     *dx = s.acc[p].0;
     *dy = s.acc[p].1;
+    s.used[p] = (s.used[p].0 + s.acc[p].0 as i64, s.used[p].1 + s.acc[p].1 as i64);
     s.acc[p] = (0, 0);
     s.age[p] = 0;
+    s.asked = p;
     1
+}
+
+/// Desde el C (src/level/port_mouse.h), después de girar la vista con el ratón: por cuánto se dividió (apuntando,
+/// 2; con la mira telescópica, 6) y el cabeceo con que quedó.
+#[no_mangle]
+pub extern "C" fn port_mouse_seen(div: i32, pitch: i32) {
+    let s = state();
+    s.div[s.asked] = div.max(1);
+    s.pitch[s.asked] = pitch;
+}
+
+/// Lo que el juego ha gastado del ratón del jugador de este PC hasta ahora (para apuntarlo con cada fotograma:
+/// interp.rs).
+pub fn used() -> (i64, i64) {
+    let s = state();
+    s.used[s.local]
+}
+
+/// La mira inmediata (interp.rs): el giro (en unidades de ángulo del juego: rumbo y cabeceo) que le falta a un
+/// fotograma pintado cuando el juego había gastado `used` del ratón, con todo lo que se ha movido desde entonces (0 si
+/// nada: entonces el giro es el del fotograma, que ya va por delante de los intermedios).
+/// Solo en las misiones (LEVEL) y con el modo ratón; el juego no se entera. `MOH_MOUSE_AHEAD=0` lo quita.
+pub fn ahead(used: (i64, i64)) -> Option<(f32, f32)> {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *OFF.get_or_init(|| std::env::var("MOH_MOUSE_AHEAD").is_ok_and(|v| v == "0")) {
+        return None;
+    }
+    let s = state();
+    // Y solo si el juego está leyendo el ratón (cada fotograma, dos retrazados): no en la pausa ni mientras la
+    // cámara no es la del jugador, que lo tira sin girar.
+    let p = s.local;
+    if s.level != 1 || !s.on[p] || !s.want || s.age[p] > 2 {
+        return None;
+    }
+    let (dx, dy) = (s.moved[p].0 - used.0, s.moved[p].1 - used.1);
+    let (div, old) = (s.div[p] as i64, s.pitch[p] as i64);
+    const LIM: i64 = 0x02AA_0000;
+    let pitch = (old - dy / div).clamp(-LIM, LIM);
+    Some(((dx / div) as f32, (pitch - old) as f32))
 }
