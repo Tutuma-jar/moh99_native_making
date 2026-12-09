@@ -627,7 +627,19 @@ fn ahead_limit(cam: &Cam, yaw: f32, pitch: f32) -> (f32, f32) {
     let edge = |half: f32, m: f32, s: f32| ((half + m) / (h * s)).atan() - (half / (h * s)).atan();
     let unit = 4096.0 * 65536.0 / std::f32::consts::TAU;
     let (ly, lp) = (edge(256.0, mx as f32, sx) * unit, edge(120.0, my as f32, 1.0) * unit);
-    (yaw.clamp(-ly, ly), pitch.clamp(-lp, lp))
+    (soft_limit(yaw, ly * 0.9), soft_limit(pitch, lp * 0.9))
+}
+
+/// `x` hasta el 70 % de `lim` y, de ahí, frenando suave hasta `lim` sin llegar: con un tope en seco, al girar muy
+/// rápido la imagen se paraba hasta el siguiente fotograma del juego y parecía que la cámara se atascaba.
+fn soft_limit(x: f32, lim: f32) -> f32 {
+    let knee = lim * 0.7;
+    let a = x.abs();
+    if a <= knee || lim <= 0.0 {
+        return x;
+    }
+    let rest = lim - knee;
+    (knee + rest * ((a - knee) / rest).tanh()).copysign(x)
 }
 
 const YAW_SIGN: f32 = -1.0;

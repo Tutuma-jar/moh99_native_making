@@ -309,9 +309,10 @@ void Camera_Init(Obj *obj) {
     if (port_widescreen()) {
         b.x = b.x / 3 * 4;
     }
-    /* Margen de vista (extras.rs): la ventana, la mitad más ancha, para que lo que queda junto a los lados se vea. */
+    /* Margen de vista (extras.rs): la ventana, más ancha en proporción a los píxeles de margen a cada lado de los 256
+       de media pantalla, para que lo que queda junto a los lados se vea. */
     if (port_view_margin(0) != 0) {
-        b.x = b.x / 2 * 3;
+        b.x = b.x / 256 * (256 + port_view_margin(0));
     }
 #endif
     cam->view->up = a;

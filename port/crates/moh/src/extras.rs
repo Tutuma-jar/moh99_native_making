@@ -15,9 +15,9 @@
 //! - **Margen de vista** (MOH_VIEWMARGIN=1, lo pone el lanzador; solo en LEVEL). La mira inmediata (interp.rs) gira
 //!   la imagen con lo que el ratón se ha movido y el juego aún no ha visto, y al lado de la pantalla salía lo que el
 //!   juego no había dibujado: un hueco negro. Ahora el juego dibuja un poco más allá de los bordes: el volumen de visión
-//!   de la cámara es la mitad más ancho (camera.c, también para qué objetos se ven), el árbol de los compartimentos
+//!   de la cámara es más ancho en proporción (camera.c, también para qué objetos se ven), el árbol de los compartimentos
 //!   (tsp.c) y el descarte de los triángulos fuera de la pantalla (comp.rs) miran `MARGIN` píxeles más allá, y el giro
-//!   adelantado no pasa de lo que cubre ese margen.
+//!   adelantado no pasa de lo que cubre ese margen (se frena suave al acercarse, sin pararse en seco: interp.rs).
 //!
 //! - **Cielo sin escalones** (MOH_SKYSMOOTH=0 lo quita). El degradado del cielo son 8 bandas fijas en pantalla y el
 //!   horizonte saltaba de una a otra según la inclinación de la mirada; ahora se mueve de forma continua (sky.c).
@@ -32,7 +32,9 @@ static SKY_SMOOTH: AtomicBool = AtomicBool::new(false);
 static VIEW_MARGIN: AtomicBool = AtomicBool::new(false);
 
 /// Píxeles que se dibujan más allá de cada lado de la pantalla con el margen de vista (x, y).
-pub const MARGIN: (i32, i32) = (128, 60);
+/// A lo ancho, casi lo que dejan las coordenadas de pantalla de la consola (11 bits): unos 28° de giro de más a cada lado
+/// (con 128, solo 11°, y al girar rápido con el ratón se llegaba al tope en un tercio de los intermedios).
+pub const MARGIN: (i32, i32) = (512, 120);
 
 /// Veces la distancia de visión hasta la que se dibuja el escenario (1: como en la consola).
 static DRAW_DIST: AtomicI32 = AtomicI32::new(1);

@@ -90,8 +90,8 @@ Más mejoras de imagen en las misiones (todas con su interruptor para dejarlo co
   polígono tomaba el color de otro (más claro, parpadeando junto al final de la niebla).
 - Cielo sin escalones (`MOH_SKYSMOOTH=0`): el horizonte del degradado sigue a la mirada de forma continua (sky.c).
 - Margen de vista (`MOH_VIEWMARGIN=1`, lo pone el lanzador; solo en LEVEL): el juego dibuja también lo que queda hasta
-  128 píxeles a los lados y 60 arriba y abajo de la pantalla (el volumen de visión de la cámara, la mitad más ancho, en
-  camera.c; el árbol de los compartimentos en tsp.c; el descarte de triángulos en comp.rs), para que la mira inmediata
+  512 píxeles a los lados y 120 arriba y abajo de la pantalla, unos 28° de giro de más a cada lado (el volumen de visión
+  de la cámara, más ancho en proporción, en camera.c; el árbol de los compartimentos en tsp.c; el descarte de triángulos en comp.rs), para que la mira inmediata
   no enseñe huecos negros al girar deprisa. Cambia qué objetos se ven, así que viaja con las grabaciones y la red.
 - Luz de los fogonazos (`MOH_FLASHLIGHT=0`; «Sin luz de los disparos»): cada disparo ilumina un instante lo que tiene
   cerca, por píxel (light.rs, gfx.wgsl). Necesita los fotogramas intermedios, que saben dónde está cada vértice.
@@ -135,7 +135,9 @@ La mira es inmediata: el juego lee el ratón a 30 fotogramas por segundo y lo qu
 fotogramas después, pero cada imagen (también las intermedias de 60 fps) se pinta ya girada con todo lo que se ha movido
 el ratón y el juego aún no ha enseñado. Solo cambia la imagen: el juego, las grabaciones y la red siguen igual. En las
 misiones de un jugador (LEVEL); `MOH_MOUSE_AHEAD=0` lo quita. Con el margen de vista (arriba), el giro adelantado no
-pasa de lo que ese margen cubre. Subido a un arma fija, el ratón la gira y sube o baja su mirada (prop.c).
+pasa de lo que ese margen cubre: cerca del tope se frena suave, sin pararse en seco (la cámara parecía atascarse a
+media vuelta). Como la cámara de cada fotograma la pone el juego en el anterior, y con pantallas de más de 60 Hz se
+enseña uno más tarde, al girar muy rápido ese giro adelantado son dos o tres fotogramas del juego. Subido a un arma fija, el ratón la gira y sube o baja su mirada (prop.c).
 
 Teclas (sin el modo ratón): flechas (cruceta), Intro (Start), Retroceso (Select), Z (✕), X (○), A (□), S (△), Q/W (L1/R1), 1/2 (L2/R2).
 El segundo jugador (pantalla partida): I/J/K/L (cruceta), Y (Start), T (Select), N (✕), M (○), H (□), U (△), 7/8
