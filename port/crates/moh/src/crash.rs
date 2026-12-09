@@ -216,7 +216,7 @@ fn start_watchdog() {
 /// `RAM`, una copia de esa memoria, se ejecuta la instrucción paso a paso y se deja como estaba (salvo que la propia
 /// instrucción lo haya cambiado). Cada sitio se anota una vez en el registro.
 #[cfg(target_arch = "x86")]
-mod low {
+pub mod low {
     use super::ExceptionRecord;
     use iced_x86::{Decoder, DecoderOptions, OpKind, Register};
     use std::cell::Cell;
@@ -229,6 +229,12 @@ mod low {
     #[repr(C, align(16))]
     struct Ram([u8; LIMIT + 0x100]);
     static mut RAM: Ram = Ram([0; LIMIT + 0x100]);
+
+    /// La copia de la memoria baja: es estado del juego (replay.rs la compara y la graba, savestate.rs la guarda para
+    /// el rollback).
+    pub fn ram() -> &'static [u8] {
+        unsafe { &(*std::ptr::addr_of!(RAM)).0 }
+    }
 
     thread_local! {
         /// El registro desviado (desplazamiento en el CONTEXT), su valor antes y el que se le puso.
@@ -249,7 +255,7 @@ mod low {
         })
     }
 
-    pub unsafe fn handle(r: &ExceptionRecord, ctx: *mut u8) -> Option<i32> {
+    pub(super) unsafe fn handle(r: &ExceptionRecord, ctx: *mut u8) -> Option<i32> {
         let reg = |off: usize| ctx.add(off) as *mut u32;
         let eflags = reg(0xC0);
         if r.code == SINGLE_STEP {

@@ -72,7 +72,8 @@ pub fn regions() -> Vec<(&'static str, &'static [u8])> {
     }
     unsafe {
         let vram = &*std::ptr::addr_of!(crate::video::VRAM);
-        vec![
+        #[allow(unused_mut)]
+        let mut v = vec![
             ("main", between(addr_of_mut!(port_ov_main_start), addr_of_mut!(port_ov_main_end))),
             ("shell", between(addr_of_mut!(port_ov_shell_start), addr_of_mut!(port_ov_shell_end))),
             ("level", between(addr_of_mut!(port_ov_level_start), addr_of_mut!(port_ov_level_end))),
@@ -81,7 +82,11 @@ pub fn regions() -> Vec<(&'static str, &'static [u8])> {
             ("scratch", &*std::ptr::addr_of!(crate::overlay::g_PortScratchpad)),
             ("vram", std::slice::from_raw_parts(vram.as_ptr() as *const u8, vram.len() * 2)),
             ("spu", crate::psx::spu::ram()),
-        ]
+        ];
+        // La memoria baja de la PS1 que el juego toca por error (crash.rs).
+        #[cfg(target_arch = "x86")]
+        v.push(("lowram", crate::crash::low::ram()));
+        v
     }
 }
 
