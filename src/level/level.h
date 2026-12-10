@@ -816,6 +816,8 @@ extern s32 g_PortTwoSets;
 #ifdef PORT
 /* Panorámico del puerto nativo: 1 si está puesto (port/crates/moh/src/gfx.rs). */
 s32 port_widescreen(void);
+/* Retrazados que aún tiene que durar la pantalla de carga (port/crates/moh/src/extras.rs). */
+s32 port_load_hold(void);
 /* Pantalla propia en LEVEL2P (en red, o MOH_FULLVIEW=1): cada vista se dibuja a pantalla completa, 512 × 240, la del
    jugador 1 en (0, 0) y la del 2 en (0, 240), y el motor enseña solo una (port/crates/moh/src/gfx.rs). */
 s32 port_fullview(void);

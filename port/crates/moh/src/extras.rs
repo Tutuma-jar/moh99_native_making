@@ -22,10 +22,19 @@
 //! - **Cielo sin escalones** (MOH_SKYSMOOTH=0 lo quita). El degradado del cielo son 8 bandas fijas en pantalla y el
 //!   horizonte saltaba de una a otra según la inclinación de la mirada; ahora se mueve de forma continua (sky.c).
 //!
+//! - **Pantalla de carga de 3 s** (MOH_LOADHOLD=0 lo quita). En el PC el nivel se carga en un momento y su arte
+//!   apenas se veía: la misión espera, con la barra llena, a que hayan pasado `LOAD_HOLD` retrazados desde que se
+//!   cargó el nivel (main_loop.c, `port_load_hold`).
+//!
 //! Cambia las primitivas que se escriben en la memoria del juego, así que viaja con las grabaciones y la partida en red
 //! (replay.rs, `ENV`): los dos lados dibujan igual.
 
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+
+/// Lo que dura como poco la pantalla de carga, en retrazados (3 s).
+const LOAD_HOLD: u32 = 180;
+/// El retrazado en que se cargó el nivel.
+static LOAD_START: AtomicU32 = AtomicU32::new(0);
 
 static NEAR_CLIP: AtomicBool = AtomicBool::new(false);
 static SKY_SMOOTH: AtomicBool = AtomicBool::new(false);
@@ -52,6 +61,21 @@ pub fn on_overlay(file: &str) {
     SKY_SMOOTH.store(level && std::env::var("MOH_SKYSMOOTH").map_or(true, |v| v != "0"), Ordering::Relaxed);
     let margin = file == "LEVEL.BIN" && std::env::var("MOH_VIEWMARGIN").is_ok_and(|v| v == "1");
     VIEW_MARGIN.store(margin, Ordering::Relaxed);
+    if level {
+        LOAD_START.store(crate::psx::sys::vsync_count(), Ordering::Relaxed);
+    }
+}
+
+/// Para main_loop.c, con la barra de carga llena: los retrazados que faltan para que la pantalla de carga haya durado
+/// `LOAD_HOLD`. Son retrazados de la partida, así que va en las grabaciones (MOH_LOADHOLD en `ENV`; las de antes de la
+/// versión 7 no esperan) y en red los dos esperan igual.
+#[no_mangle]
+pub extern "C" fn port_load_hold() -> i32 {
+    if !crate::replay::load_hold() || std::env::var("MOH_LOADHOLD").is_ok_and(|v| v == "0") {
+        return 0;
+    }
+    let gone = crate::psx::sys::vsync_count().wrapping_sub(LOAD_START.load(Ordering::Relaxed));
+    LOAD_HOLD.saturating_sub(gone) as i32
 }
 
 /// El margen de vista (x, y) en píxeles, o None si no está puesto.

@@ -920,6 +920,20 @@ void Level_Run(void) {
                         InitNewLife();
                         setRECT(&r, 0x8E, 0xCF, 0xF1, 6);
                         ClearImage(&r.x, g_LoadBarR, g_LoadBarG, g_LoadBarB);
+#ifdef PORT
+                        /* La pantalla de carga, con la barra llena, hasta los 3 s (en el PC carga en un momento). Los
+                           retrazados de la espera no cuentan para el reloj de los guiones. */
+                        {
+                            s32 ticks = g_VSyncTicks;
+                            s32 n;
+
+                            DrawSync(0);
+                            for (n = port_load_hold(); n > 0; n--) {
+                                VSync(0);
+                            }
+                            g_VSyncTicks = ticks;
+                        }
+#endif
                     }
                     DrawSync(0);
                     for (;;) {

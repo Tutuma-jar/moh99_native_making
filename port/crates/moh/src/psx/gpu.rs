@@ -12,7 +12,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use crate::video::{VRAM, VRAM_H, VRAM_W};
-use std::ptr::addr_of_mut;
+use std::ptr::{addr_of, addr_of_mut};
 
 /// Fin de la tabla de ordenación: el puntero de 24 bits que no apunta a nada.
 const OT_END: u32 = 0xFF_FFFF;
@@ -580,6 +580,9 @@ impl Gpu {
                         self.triangle([vs[1], vs[2], vs[3]], gouraud, tex, semi, raw);
                     }
                 }
+                if self.ot_entry.is_some_and(|e| (2..=0x1FD).contains(&e)) {
+                    note_scene(self.x1, self.y1);
+                }
                 if crate::gfx::active() {
                     let mut m = self.hw_mode(tex, semi, raw);
                     // Búfer de profundidad para lo 3D del escenario: las entradas 2-0x1FD (en la 0x1FF y la 0x1FE van
@@ -996,6 +999,27 @@ pub fn soft_skip() -> bool {
 }
 
 /// Se ha cargado un overlay: `level`, si es una misión.
+/// Dónde se ha pintado escenario en 3D (la esquina de la zona de dibujo) y en qué retrazado, por última vez.
+static mut SCENES: Vec<(i32, i32, u32)> = Vec::new();
+
+fn note_scene(x: i32, y: i32) {
+    let now = crate::psx::sys::vsync_count();
+    let s = unsafe { &mut *addr_of_mut!(SCENES) };
+    match s.iter_mut().find(|e| e.0 == x && e.1 == y) {
+        Some(e) => e.2 = now,
+        None => s.push((x, y, now)),
+    }
+}
+
+/// Si lo que se enseña desde (`x`, `y`) es el escenario en 3D (pintado hace poco en esa zona): el panorámico estira
+/// solo eso; la pantalla de carga, que se queda en la VRAM de la shell, se enseña en 4:3 aunque el nivel ya esté
+/// cargado.
+pub fn shows_scene(x: i32, y: i32) -> bool {
+    let now = crate::psx::sys::vsync_count();
+    let s = unsafe { &*addr_of!(SCENES) };
+    s.iter().any(|e| e.0 == x && e.1 == y && now.wrapping_sub(e.2) <= 8)
+}
+
 pub fn on_overlay(level: bool) {
     let keep = std::env::var("MOH_SOFTRASTER").is_ok_and(|v| v == "1");
     SOFT_SKIP.store(level && crate::gfx::active() && !keep, Ordering::Relaxed);

@@ -31,7 +31,7 @@
 //! tiene el suyo) y una huella u64 por región. Desde la versión 5, con el bit 3 de las banderas, detrás de las huellas
 //! van los 8 bytes de la configuración de la partida a dos que empieza en ese retrazado sin los menús (lobby.rs). La
 //! versión 6 no cambia el formato: las anteriores se repiten sin el descarte exacto de los triángulos finos
-//! (`exact_cull`).
+//! (`exact_cull`); las de antes de la 7, sin alargar la pantalla de carga (`load_hold`).
 
 use std::io::{Read, Write};
 use std::ptr::addr_of_mut;
@@ -40,7 +40,7 @@ use std::sync::OnceLock;
 use crate::mouse::Mouse;
 
 const MAGIC: &[u8; 8] = b"MOHREP\0\0";
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 /// Variables de entorno que cambian lo que hace el juego y viajan con la grabación.
 pub const ENV: &[&str] = &[
     "MOH_DEBUG",
@@ -55,6 +55,7 @@ pub const ENV: &[&str] = &[
     "MOH_NEARCLIP",
     "MOH_SKYSMOOTH",
     "MOH_VIEWMARGIN",
+    "MOH_LOADHOLD",
 ];
 
 extern "C" {
@@ -290,6 +291,12 @@ static REPLAY_VERSION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU
 /// cambia la memoria del juego, así que no en las grabaciones de antes (versión 5 o menos).
 pub fn exact_cull() -> bool {
     REPLAY_VERSION.load(std::sync::atomic::Ordering::Relaxed) >= 6
+}
+
+/// Si la pantalla de carga dura al menos 3 s (extras.rs): son retrazados de más antes de la misión, así que no en las
+/// grabaciones de antes (versión 6 o menos).
+pub fn load_hold() -> bool {
+    REPLAY_VERSION.load(std::sync::atomic::Ordering::Relaxed) >= 7
 }
 
 /// La tarjeta con la que empieza el juego si no es la del archivo: la de la grabación que se está repitiendo o, en red, la

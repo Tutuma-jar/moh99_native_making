@@ -283,9 +283,12 @@ pub fn init() {
             crate::log!("ventana: no puedo poner el gancho de MOH_HIDDEN");
         }
     }
+    // En panorámico la ventana es 16:9 desde el principio: los menús, los vídeos y las pantallas de carga se enseñan en
+    // 4:3 en medio, con bandas negras a los lados, y las misiones la llenan.
+    let wide = std::env::var("MOH_WIDE").is_ok_and(|v| v != "0" && !v.is_empty());
     let mut w = Window::new(
         "Medal of Honor (puerto nativo)",
-        640,
+        if wide { 854 } else { 640 },
         480,
         WindowOptions { resize: true, scale_mode: ScaleMode::AspectRatioStretch, ..WindowOptions::default() },
     )

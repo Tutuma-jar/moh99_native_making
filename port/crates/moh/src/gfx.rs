@@ -90,9 +90,19 @@ impl Show {
             rgb24: self.rgb24 as u32,
             enabled: self.enabled as u32,
             vram: self.vram as u32,
-            wide: wide() as u32,
+            wide: stretched(wide() && !self.vram && crate::psx::gpu::shows_scene(self.x, self.y)) as u32,
         }
     }
+}
+
+/// Si la ventana estira a 16:9 lo que enseña (apunta en el registro cuándo cambia).
+fn stretched(on: bool) -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static LAST: AtomicBool = AtomicBool::new(false);
+    if LAST.swap(on, Ordering::Relaxed) != on {
+        crate::log!("panorámico: {} en el retrazado {}", if on { "16:9" } else { "4:3" }, crate::psx::sys::vsync_count());
+    }
+    on
 }
 
 /// Las funciones de la DLL.

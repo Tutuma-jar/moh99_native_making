@@ -92,6 +92,9 @@ Más mejoras de imagen en las misiones (todas con su interruptor para dejarlo co
   cada píxel con su profundidad en vez de en cada vértice (fog.rs). Los vértices del escenario se buscan por la
   dirección de su primitiva, no por su píxel: lejos, muchos caían en el mismo píxel con el mismo color nublado y un
   polígono tomaba el color de otro (más claro, parpadeando junto al final de la niebla).
+- Pantalla de carga de 3 s (`MOH_LOADHOLD=0` la quita): en el PC el nivel carga en un momento y el arte apenas se
+  veía; la misión espera con la barra llena hasta los 3 s desde que se cargó el nivel (main_loop.c, extras.rs). Son
+  retrazados de la partida: va en las grabaciones, y las de antes (versión 6 o menos) se repiten sin la espera.
 - Cielo sin escalones (`MOH_SKYSMOOTH=0`): el horizonte del degradado sigue a la mirada de forma continua (sky.c).
 - Margen de vista (`MOH_VIEWMARGIN=1`, lo pone el lanzador; solo en LEVEL): el juego dibuja también lo que queda hasta
   512 píxeles a los lados y 120 arriba y abajo de la pantalla, unos 28° de giro de más a cada lado (el volumen de visión
@@ -121,7 +124,9 @@ distintos según el polígono (grietas; tiene que ser 0). Con cualquiera de ello
 hace lo mismo: una partida grabada con uno se repite con otro.
 
 `MOH_WIDE=1` juega las misiones en panorámico (16:9): se ve más a los lados y el marcador conserva sus proporciones,
-centrado en la zona 4:3. Los menús y los vídeos siguen en 4:3. Esto sí cambia lo que el juego ve (la cámara recorta
+centrado en la zona 4:3. La ventana es 16:9 desde el principio y los menús, los vídeos y las pantallas de carga se
+enseñan en 4:3 en medio, con bandas a los lados: solo se estira lo que muestra el escenario en 3D (psx/gpu.rs,
+`shows_scene`), así que la pantalla de carga ya no se ensancha al cargarse el nivel. Esto sí cambia lo que el juego ve (la cámara recorta
 menos), así que una grabación apunta si se hizo en panorámico y se repite igual.
 
 `MOH_MOUSE=1` juega las misiones con ratón y teclado, como un shooter de PC; F2 lo enciende y apaga en marcha. El
